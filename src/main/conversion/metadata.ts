@@ -32,10 +32,16 @@ interface ActiveCommand {
   stderrText: string
   stdoutDecoder: StringDecoder
   stderrDecoder: StringDecoder
+  stdoutReady: boolean
+  stderrReady: boolean
   timer: ReturnType<typeof setTimeout>
   resolve: (output: string) => void
   reject: (error: Error) => void
   settled: boolean
+}
+
+function stripReadyToken(text: string, seq: number): string {
+  return text.replace(new RegExp(`\\{ready${seq}\\}(?:\\r?\\n)?`, 'g'), '')
 }
 
 function resolveExiftoolPath(): string {
@@ -144,33 +150,23 @@ export class ExifToolSession {
     })
 
     proc.stdout.on('data', (chunk: Buffer | string) => {
-      if (this.child !== proc || !this.active || this.active.settled) return
       const active = this.active
+      if (this.child !== proc || !active || active.settled) return
       active.stdoutText += typeof chunk === 'string' ? chunk : active.stdoutDecoder.write(chunk)
-      const readyPattern = new RegExp(`\\{ready${active.seq}\\}\\r?\\n$`)
-      const match = active.stdoutText.match(readyPattern)
-      if (!match || match.index === undefined) return
-
-      active.settled = true
-      clearTimeout(active.timer)
-      this.active = undefined
-      const fullStdout = active.stdoutText + active.stdoutDecoder.end()
-      const output = fullStdout.slice(0, match.index)
-      const stderr = active.stderrText + active.stderrDecoder.end()
-      if (/^Error:/m.test(stderr)) {
-        active.reject(new Error(stderr.trim()))
-        return
+      if (!active.stdoutReady && new RegExp(`\\{ready${active.seq}\\}\\r?\\n`).test(active.stdoutText)) {
+        active.stdoutReady = true
+        this.trySettleActive(active)
       }
-      if (/^Error:/m.test(output)) {
-        active.reject(new Error(output.trim()))
-        return
-      }
-      active.resolve(output)
     })
 
     proc.stderr.on('data', (chunk: Buffer | string) => {
-      if (this.child !== proc || !this.active || this.active.settled) return
-      this.active.stderrText += typeof chunk === 'string' ? chunk : this.active.stderrDecoder.write(chunk)
+      const active = this.active
+      if (this.child !== proc || !active || active.settled) return
+      active.stderrText += typeof chunk === 'string' ? chunk : active.stderrDecoder.write(chunk)
+      if (!active.stderrReady && new RegExp(`\\{ready${active.seq}\\}(?:\\r?\\n)?`).test(active.stderrText)) {
+        active.stderrReady = true
+        this.trySettleActive(active)
+      }
     })
 
     const handleExit = (reason: Error) => {
@@ -188,13 +184,36 @@ export class ExifToolSession {
     return proc
   }
 
+  private trySettleActive(active: ActiveCommand): void {
+    if (active.settled || !active.stdoutReady || !active.stderrReady) return
+    active.settled = true
+    clearTimeout(active.timer)
+    if (this.active === active) this.active = undefined
+
+    const fullStdout = active.stdoutText + active.stdoutDecoder.end()
+    const readyMatch = fullStdout.match(new RegExp(`\\{ready${active.seq}\\}\\r?\\n`))
+    const output = readyMatch && readyMatch.index !== undefined
+      ? fullStdout.slice(0, readyMatch.index)
+      : stripReadyToken(fullStdout, active.seq)
+    const stderr = stripReadyToken(active.stderrText + active.stderrDecoder.end(), active.seq).trim()
+    if (/^Error:/m.test(stderr)) {
+      active.reject(new Error(stderr))
+      return
+    }
+    if (/^Error:/m.test(output)) {
+      active.reject(new Error(output.trim()))
+      return
+    }
+    active.resolve(output)
+  }
+
   private failActiveForProcess(proc: ChildProcessWithoutNullStreams, reason: Error): void {
     const active = this.active
     if (!active || active.proc !== proc || active.settled) return
     active.settled = true
     clearTimeout(active.timer)
     this.active = undefined
-    const stderr = (active.stderrText + active.stderrDecoder.end()).trim()
+    const stderr = stripReadyToken(active.stderrText + active.stderrDecoder.end(), active.seq).trim()
     active.reject(/^Error:/m.test(stderr) ? new Error(stderr) : reason)
   }
 
@@ -222,13 +241,15 @@ export class ExifToolSession {
         stderrText: '',
         stdoutDecoder: new StringDecoder('utf8'),
         stderrDecoder: new StringDecoder('utf8'),
+        stdoutReady: false,
+        stderrReady: false,
         timer,
         resolve,
         reject,
         settled: false,
       }
 
-      const payload = ['-charset', 'filename=UTF8', ...args, `-execute${seq}`].join('\n') + '\n'
+      const payload = ['-charset', 'filename=UTF8', ...args, '-echo4', `{ready${seq}}`, `-execute${seq}`].join('\n') + '\n'
       try {
         proc.stdin.write(payload)
       } catch (error) {

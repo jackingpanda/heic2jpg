@@ -26,10 +26,9 @@
 
 ## The most useful workflow: right-click and convert
 
-1. Open HEIC2JPG once and enable **Add “Convert to JPG” to right-click** in Advanced settings.
-2. Select HEIC/HEIF files or a folder in Explorer.
-3. Right-click → **Convert to JPG**. On Windows 11, use **Show more options** if necessary.
-4. Follow the small progress window, then select **Open output**.
+1. After installing HEIC2JPG, select HEIC/HEIF files or a folder in Explorer (Explorer right-click integration is added during installation by default, and can be toggled off or on anytime in **Advanced settings → Windows Explorer**).
+2. Right-click → **Convert to JPG**. On Windows 11, use **Show more options** if necessary.
+3. Follow the small progress window, then select **Open output**.
 
 ![Compact progress during a real conversion](docs/images/quick-progress.png)
 
@@ -57,7 +56,7 @@ Windows x64 is the supported target. Development and local validation use Window
 1. Download `HEIC2JPG-Setup-<version>.exe` from [GitHub Releases](https://github.com/jackingpanda/heic2jpg/releases/latest).
 2. Run the installer and review the personal-use license.
 3. Choose an installation location and finish setup. The progress page names the current installation phase and displays activity details.
-4. Launch the app and enable the Explorer menu if you want right-click conversion.
+4. Launch the app or start converting directly from Windows Explorer—right-click integration is added during installation by default and can be toggled off or on anytime in **Advanced settings → Windows Explorer**.
 
 **Updating an installed copy:** finish conversion, choose Quit from the tray menu, then run the new installer in the same location. Do not uninstall manually first. Preferences are reused, and the installer restores an existing Explorer integration preference. Versions 1.0/1.1 need this manual upgrade once before the in-app GitHub updater becomes available.
 

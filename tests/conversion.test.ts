@@ -69,7 +69,8 @@ function createMockExifToolProcess(
       exitCode: number | null
       killed: boolean
     }
-  ) => void
+  ) => void,
+  options: { autoStderrReady?: boolean } = {}
 ) {
   const proc = new EventEmitter() as EventEmitter & {
     stdin: PassThrough
@@ -93,6 +94,22 @@ function createMockExifToolProcess(
     })
     return true
   })
+  if (options.autoStderrReady !== false) {
+    let stdoutSeen = ''
+    const emittedStderrReady = new Set<string>()
+    proc.stdout.on('data', (chunk: Buffer | string) => {
+      stdoutSeen += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk
+      for (const m of stdoutSeen.matchAll(/\{ready(\d+)\}\r?\n/g)) {
+        const seq = m[1]
+        if (!emittedStderrReady.has(seq)) {
+          emittedStderrReady.add(seq)
+          queueMicrotask(() => {
+            if (!proc.killed) proc.stderr.write(`{ready${seq}}\r\n`)
+          })
+        }
+      }
+    })
+  }
   let buffer = ''
   proc.stdin.on('data', chunk => {
     buffer += chunk.toString('utf8')
@@ -471,6 +488,57 @@ describe('persistent ExifTool and metadata accuracy', () => {
       await session.close()
     }
   }, 60000)
+
+  it('synchronizes real exiftool.exe stdout and stderr via -echo4 across multi-file errors and subsequent commands', async () => {
+    const missing1 = join(directory, 'missing-one.heic')
+    const missing2 = join(directory, 'missing-two.heic')
+    const session = new ExifToolSession()
+    try {
+      let err: Error | undefined
+      try {
+        await session.run(['-j', missing1, missing2])
+      } catch (e) {
+        err = e as Error
+      }
+      expect(err).toBeInstanceOf(Error)
+      expect(err?.message).toContain('missing-one.heic')
+      expect(err?.message).toContain('missing-two.heic')
+      expect(err?.message).not.toContain('{ready')
+      const ok = await session.run(['-j', '-FileType', photo.path])
+      expect(JSON.parse(ok)[0].FileType).toBe('HEIF')
+    } finally {
+      await session.close()
+    }
+  }, 60000)
+
+  it('waits for stderr {ready<seq>} before settling so late stderr errors reject command 1 without poisoning command 2', async () => {
+    const seenPayloads: string[] = []
+    const proc = createMockExifToolProcess((payload, p) => {
+      seenPayloads.push(payload)
+      const seq = payload.match(/-execute(\d+)/)![1]
+      if (seq === '1') {
+        p.stdout.write(`{ready${seq}}\r\n`)
+        setTimeout(() => {
+          p.stderr.write(`Error: failed\n{ready${seq}}`)
+        }, 15)
+      } else {
+        p.stdout.write(`[{"ok":true}]\r\n{ready${seq}}\r\ntrailing-bytes`)
+        p.stderr.write(`{ready${seq}}\r\ntrailing-stderr`)
+      }
+    }, { autoStderrReady: false })
+    const session = new ExifToolSession({
+      spawnProcess: () => proc as unknown as ChildProcessWithoutNullStreams,
+    })
+    try {
+      await expect(session.run(['-j', 'late-error.heic'])).rejects.toThrow(/^Error: failed$/)
+      const second = await session.run(['-j', 'clean-next.heic'])
+      expect(JSON.parse(second)).toEqual([{ ok: true }])
+      expect(seenPayloads[0]).toContain('-echo4\n{ready1}\n-execute1\n')
+      expect(seenPayloads[1]).toContain('-echo4\n{ready2}\n-execute2\n')
+    } finally {
+      await session.close()
+    }
+  })
 
   it('kills and resets child process on command timeout and recovers on next call', async () => {
     let spawns = 0

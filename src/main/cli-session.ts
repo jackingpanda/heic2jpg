@@ -55,6 +55,7 @@ export class CliSessionCoordinator {
   private sessionId = 0
   private suppressSiblingPrompt = false
   private preparingFolder = false
+  private flushing = false
   private readonly countSiblingsFn: (filePath: string) => Promise<{ folder: string; count: number }>
   private readonly listSiblingsFn: (folder: string, excludePaths: Set<string>) => Promise<string[]>
   private readonly debounceMs: number
@@ -135,7 +136,7 @@ export class CliSessionCoordinator {
   async flush(): Promise<void> {
     const manager = this.deps.getManager()
     if (!manager || !this.pending.length) return
-    if (manager.state.running || manager.state.scanning) {
+    if (this.flushing || manager.state.running || manager.state.scanning) {
       this.deps.onStateChange()
       this.scheduleFlush(this.busyRetryMs)
       return
@@ -144,6 +145,7 @@ export class CliSessionCoordinator {
     this.pending = []
     const cancelEpoch = this.cancelEpoch
     const sessionId = this.sessionId
+    this.flushing = true
     try {
       this.phase = 'scanning'
       this.message = undefined
@@ -193,6 +195,7 @@ export class CliSessionCoordinator {
         this.deps.onErrorNotify('Could not convert selection', this.message)
       }
     } finally {
+      this.flushing = false
       if (sessionId === this.sessionId) {
         this.phase = this.pending.length ? 'waiting' : 'complete'
         this.finishedAt = Date.now()

@@ -312,6 +312,78 @@ describe('CliSessionCoordinator races, folder exclusion, and bursts', () => {
     expect(coordinator.isIdleForWindowClose()).toBe(true)
     coordinator.dispose()
   })
+
+  it('serializes flush() while awaiting countSiblingsFn so a second enqueue() does not race into manager.start()', async () => {
+    vi.useFakeTimers()
+    const folder = await mkdtemp(join(workRoot, 'flush-lock-'))
+    const outDir = join(folder, 'out')
+    await mkdir(outDir, { recursive: true })
+    const fileA = join(folder, 'first.heic')
+    const fileB = join(folder, 'second.heic')
+    await copyFile(fixture, fileA)
+    await copyFile(fixture, fileB)
+
+    const { manager, startSpy } = createTestManager(outDir)
+    let activeStartCalls = 0
+    let maxConcurrentStartCalls = 0
+    const trackedStart = manager.start.bind(manager)
+    manager.start = (async (...args: Parameters<ConversionManager['start']>) => {
+      activeStartCalls++
+      maxConcurrentStartCalls = Math.max(maxConcurrentStartCalls, activeStartCalls)
+      try {
+        return await trackedStart(...args)
+      } finally {
+        activeStartCalls--
+      }
+    }) as ConversionManager['start']
+
+    let markCountStarted!: () => void
+    const countStarted = new Promise<void>(r => { markCountStarted = r })
+    let resolveCount!: (value: { folder: string; count: number }) => void
+    const countPending = new Promise<{ folder: string; count: number }>(r => { resolveCount = r })
+    const onErrorNotify = vi.fn()
+
+    const coordinator = new CliSessionCoordinator({
+      getManager: () => manager,
+      onStateChange: () => {},
+      onRequestUi: () => {},
+      onErrorNotify,
+      countSiblings: async () => {
+        markCountStarted()
+        return countPending
+      },
+    })
+
+    coordinator.enqueue([fileA])
+    await vi.advanceTimersByTimeAsync(700)
+    await countStarted
+
+    // Second enqueue and its debounce + busy-retry timers fire while flush() is awaiting countSiblingsFn.
+    coordinator.enqueue([fileB])
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(startSpy.count).toBe(0)
+    expect(manager.state.photos).toHaveLength(1)
+    expect(coordinator.pending).toEqual([fileB])
+
+    resolveCount({ folder, count: 1 })
+    await vi.waitFor(() => expect(manager.state.photos[0]?.status).toBe('done'))
+    expect(startSpy.count).toBe(1)
+    expect(onErrorNotify).not.toHaveBeenCalled()
+
+    // Remaining pending photo flushes and converts cleanly after the first flush() completes.
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.waitFor(() => expect(coordinator.snapshot().phase).toBe('complete'))
+
+    expect(maxConcurrentStartCalls).toBe(1)
+    expect(startSpy.count).toBe(2)
+    expect(onErrorNotify).not.toHaveBeenCalled()
+    expect(manager.state.photos).toHaveLength(2)
+    expect(manager.state.photos.every(p => p.status === 'done')).toBe(true)
+    expect(coordinator.pending).toHaveLength(0)
+    coordinator.dispose()
+  })
 })
 
 describe('QuickProgressWindow security and silent auto-quit lifecycle', () => {

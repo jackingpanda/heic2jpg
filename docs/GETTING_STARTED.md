@@ -12,11 +12,12 @@ Windows builds are currently unsigned. Only use official release assets. There i
 
 ## Recommended: convert from Windows Explorer
 
-1. Open Advanced settings in HEIC2JPG and enable **Add “Convert to JPG” to right-click**.
-2. In Explorer, select HEIC/HEIF photos, a folder, or a folder background.
-3. Right-click and choose **Convert to JPG**. On Windows 11, open **Show more options** if needed.
-4. Follow the compact progress window. It shows the active file and stage, true completed-file progress, elapsed time and a Stop action.
-5. Select **Open output** when finished. Successful sessions dismiss after eight seconds. Errors stay visible for review through **Show app**.
+Explorer right-click integration is added during installation by default. You can turn **Add “Convert to JPG” to right-click** off or back on anytime in **Advanced settings → Windows Explorer**.
+
+1. In Explorer, select HEIC/HEIF photos, a folder, or a folder background.
+2. Right-click and choose **Convert to JPG**. On Windows 11, open **Show more options** if needed.
+3. Follow the compact progress window. It shows the active file and stage, true completed-file progress, elapsed time and a Stop action.
+4. Select **Open output** when finished. Successful sessions dismiss after eight seconds. Errors stay visible for review through **Show app**.
 
 ![Compact conversion progress](images/quick-progress.png)
 
