@@ -69,7 +69,8 @@ function normalizeComparablePath(target: string): string {
 }
 
 /** Parses Explorer verb flags or bare drag-and-drop/Open-with paths from argv. */
-export function parsePaths(args: string[], options?: { cwd?: string; ignorePath?: string }): string[] {
+export function parsePaths(args: string[], cwdOrOptions?: string | { cwd?: string; ignorePath?: string }): string[] {
+  const options = typeof cwdOrOptions === 'string' ? { cwd: cwdOrOptions } : cwdOrOptions
   const rest = args.slice(1)
   const index = rest.findIndex(a => a === '--convert' || a === '--convert-folder' || a === '--convert-folder-of')
   const flag = index >= 0 ? rest[index] : undefined

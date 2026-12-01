@@ -216,6 +216,54 @@ describe('CliSessionCoordinator races, folder exclusion, and bursts', () => {
     coordinator.dispose()
   })
 
+  it('prevents auto-quit and cancels hide countdown while convertFolder() is awaiting listSiblings', async () => {
+    const folder = await mkdtemp(join(workRoot, 'preparing-folder-'))
+    const outDir = join(folder, 'out')
+    await mkdir(outDir, { recursive: true })
+    const fileA = join(folder, 'a.heic')
+    const fileB = join(folder, 'b.heic')
+    await copyFile(fixture, fileA)
+    await copyFile(fixture, fileB)
+
+    const { manager } = createTestManager(outDir)
+    let resolveSiblings!: (files: string[]) => void
+    const siblingsPromise = new Promise<string[]>(r => { resolveSiblings = r })
+    const stateChanges: QuickProgressState['phase'][] = []
+    let coordinator!: CliSessionCoordinator
+    coordinator = new CliSessionCoordinator({
+      getManager: () => manager,
+      onStateChange: () => stateChanges.push(coordinator.snapshot().phase),
+      onRequestUi: () => {},
+      onErrorNotify: () => {},
+      listSiblings: () => siblingsPromise,
+    })
+
+    coordinator.seed([fileA])
+    coordinator.announce()
+    await coordinator.flush()
+    expect(coordinator.canAutoQuit()).toBe(true)
+    expect(coordinator.isIdleForWindowClose()).toBe(true)
+
+    stateChanges.length = 0
+    const convertingFolder = coordinator.convertFolder()
+
+    // While awaiting listSiblings, canAutoQuit() and isIdleForWindowClose() must be false
+    // and snapshot().phase must leave 'complete' so QuickProgressWindow clears its 8s timer.
+    expect(coordinator.canAutoQuit()).toBe(false)
+    expect(coordinator.isIdleForWindowClose()).toBe(false)
+    expect(coordinator.snapshot().phase).toBe('scanning')
+    expect(stateChanges[0]).toBe('scanning')
+
+    resolveSiblings([])
+    await convertingFolder
+
+    // Once listSiblings resolves empty, preparingFolder resets cleanly in finally.
+    expect(coordinator.canAutoQuit()).toBe(true)
+    expect(coordinator.isIdleForWindowClose()).toBe(true)
+    expect(coordinator.snapshot().phase).toBe('complete')
+    coordinator.dispose()
+  })
+
   it('preserves quickIds across multi-select stragglers while active and resets 700ms debounce cleanly', async () => {
     vi.useFakeTimers()
     const folder = await mkdtemp(join(workRoot, 'burst-'))

@@ -54,6 +54,7 @@ export class CliSessionCoordinator {
   private cancelEpoch = 0
   private sessionId = 0
   private suppressSiblingPrompt = false
+  private preparingFolder = false
   private readonly countSiblingsFn: (filePath: string) => Promise<{ folder: string; count: number }>
   private readonly listSiblingsFn: (folder: string, excludePaths: Set<string>) => Promise<string[]>
   private readonly debounceMs: number
@@ -89,8 +90,9 @@ export class CliSessionCoordinator {
     const manager = this.deps.getManager()
     const photos = manager ? manager.state.photos.filter(photo => this.quickIds.has(photo.id)) : []
     const stopping = Boolean(manager?.state.stopping && this.phase === 'converting')
+    const phase = this.preparingFolder ? 'scanning' : stopping ? 'stopping' : this.phase
     return {
-      phase: stopping ? 'stopping' : this.phase,
+      phase,
       photos,
       startedAt: this.startedAt,
       finishedAt: this.finishedAt,
@@ -221,7 +223,7 @@ export class CliSessionCoordinator {
 
   async convertFolder(): Promise<void> {
     const manager = this.deps.getManager()
-    if (!manager || !this.siblingFolder || manager.state.running || manager.state.scanning) return
+    if (!manager || this.preparingFolder || !this.siblingFolder || manager.state.running || manager.state.scanning) return
     const target = this.siblingFolder
     const sessionId = this.sessionId
     const cancelEpoch = this.cancelEpoch
@@ -230,24 +232,31 @@ export class CliSessionCoordinator {
         .filter(p => this.quickIds.has(p.id))
         .map(p => resolvePath(p.path).toLowerCase())
     )
+    this.preparingFolder = true
     this.siblingCount = 0
     this.siblingFolder = undefined
-    const siblings = await this.listSiblingsFn(target, trackedPaths)
-    if (!siblings.length || cancelEpoch !== this.cancelEpoch || sessionId !== this.sessionId || manager.state.running || manager.state.scanning) {
+    this.deps.onStateChange()
+    try {
+      const siblings = await this.listSiblingsFn(target, trackedPaths)
+      if (!siblings.length || cancelEpoch !== this.cancelEpoch || sessionId !== this.sessionId || manager.state.running || manager.state.scanning) {
+        return
+      }
+      this.pending.push(...siblings)
+      this.preparingFolder = false
+      this.announce({ suppressSiblingPrompt: true })
+      this.scheduleFlush(100)
+    } finally {
+      this.preparingFolder = false
       this.deps.onStateChange()
-      return
     }
-    this.pending.push(...siblings)
-    this.announce({ suppressSiblingPrompt: true })
-    this.scheduleFlush(100)
   }
 
   canAutoQuit(): boolean {
-    return !this.pending.length && this.phase === 'complete'
+    return !this.preparingFolder && !this.pending.length && this.phase === 'complete'
   }
 
   isIdleForWindowClose(): boolean {
-    return !this.pending.length && (!this.session || this.phase === 'complete')
+    return !this.preparingFolder && !this.pending.length && (!this.session || this.phase === 'complete')
   }
 
   dispose(): void {

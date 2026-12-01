@@ -147,6 +147,8 @@ describe('input and settings validation', () => {
     expect(parsePaths(['app.exe', 'C:\\Photos', '--allow-file-access-from-files'])).toEqual(['C:\\Photos'])
     expect(parsePaths(['electron.exe', 'C:\\Repo\\app', 'C:\\Photos\\IMG_1.heic'], { ignorePath: 'C:\\Repo\\app' })).toEqual(['C:\\Photos\\IMG_1.heic'])
     expect(parsePaths(['electron.exe', '.', 'relative.heic'], { cwd: 'D:\\Photos', ignorePath: 'D:\\Photos' })).toEqual(['D:\\Photos\\relative.heic'])
+    expect(parsePaths(['app.exe', '--convert', 'relative.heic'], 'D:\\Photos')).toEqual(['D:\\Photos\\relative.heic'])
+    expect(parsePaths(['app.exe', '--convert-folder-of', 'sub\\IMG_1.heic'], 'D:\\Photos')).toEqual(['D:\\Photos\\sub'])
     expect(parsePaths(['app.exe', '--convert', 'relative.heic'], { cwd: 'D:\\Photos' })).toEqual(['D:\\Photos\\relative.heic'])
     expect(parsePaths(['app.exe', '--convert-folder-of', 'sub\\IMG_1.heic'], { cwd: 'D:\\Photos' })).toEqual(['D:\\Photos\\sub'])
   })
