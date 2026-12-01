@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, resolve } from 'node:path'
 
 const exec = promisify(execFile)
 const root = 'HKCU\\Software\\Classes\\'
@@ -63,13 +63,23 @@ export async function setContextMenu(enabled: boolean, executable: string): Prom
   return true
 }
 
-export function parsePaths(args: string[]): string[] {
-  const index = args.findIndex(a => a === '--convert' || a === '--convert-folder' || a === '--convert-folder-of')
-  if (index < 0) return []
-  const flag = args[index]
-  const raw = args.slice(index + 1).filter(p => !p.startsWith('--'))
+function normalizeComparablePath(target: string): string {
+  const normalized = isAbsolute(target) ? resolve(target) : target
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+/** Parses Explorer verb flags or bare drag-and-drop/Open-with paths from argv. */
+export function parsePaths(args: string[], options?: { cwd?: string; ignorePath?: string }): string[] {
+  const rest = args.slice(1)
+  const index = rest.findIndex(a => a === '--convert' || a === '--convert-folder' || a === '--convert-folder-of')
+  const flag = index >= 0 ? rest[index] : undefined
+  const candidates = (index >= 0 ? rest.slice(index + 1) : rest).filter(p => p.length > 0 && !p.startsWith('--'))
+  const ignoreComparable = options?.ignorePath ? normalizeComparablePath(options.ignorePath) : undefined
+  const resolved = candidates
+    .map(p => (options?.cwd && !isAbsolute(p) ? resolve(options.cwd, p) : p))
+    .filter(p => !ignoreComparable || normalizeComparablePath(p) !== ignoreComparable)
   if (flag === '--convert-folder-of') {
-    return raw.map(p => dirname(p))
+    return resolved.map(p => dirname(p))
   }
-  return raw
+  return resolved
 }

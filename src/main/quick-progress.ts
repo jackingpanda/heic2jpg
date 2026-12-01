@@ -8,8 +8,13 @@ export class QuickProgressWindow {
   private creating?: Promise<void>
   private hideTimer?: ReturnType<typeof setTimeout>
   private lastPhase?: QuickProgressState['phase']
+  private forceClosing = false
 
-  constructor(private snapshot: () => QuickProgressState, private isQuitting: () => boolean) {}
+  constructor(
+    private snapshot: () => QuickProgressState,
+    private isQuitting: () => boolean,
+    private onHidden?: () => void
+  ) {}
 
   async show(): Promise<void> {
     clearTimeout(this.hideTimer)
@@ -35,8 +40,11 @@ export class QuickProgressWindow {
     popup.on('page-title-updated', event => event.preventDefault())
     popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     popup.webContents.on('will-navigate', event => event.preventDefault())
-    popup.on('close', event => { if (!this.isQuitting()) { event.preventDefault(); this.hide() } })
-    popup.on('closed', () => { this.window = null })
+    popup.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+    popup.on('close', event => {
+      if (!this.isQuitting() && !this.forceClosing) { event.preventDefault(); this.hide() }
+    })
+    popup.on('closed', () => { this.forceClosing = false; this.window = null })
     if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged) {
       const url = new URL(process.env.ELECTRON_RENDERER_URL)
       url.searchParams.set('view', 'progress')
@@ -46,7 +54,21 @@ export class QuickProgressWindow {
     this.update()
   }
 
-  hide(): void { clearTimeout(this.hideTimer); this.window?.hide() }
+  hide(): void {
+    clearTimeout(this.hideTimer)
+    this.window?.hide()
+    this.onHidden?.()
+  }
+
+  /** Closes the progress window immediately without converting close into hide(). */
+  close(): void {
+    clearTimeout(this.hideTimer)
+    const popup = this.window
+    if (popup && !popup.isDestroyed()) {
+      this.forceClosing = true
+      popup.close()
+    }
+  }
 
   update(): void {
     const popup = this.window
