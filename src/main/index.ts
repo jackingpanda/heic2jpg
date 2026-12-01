@@ -277,7 +277,7 @@ if (gotLock) void app.whenReady().then(async () => {
   })
   updates.setAutomatic(manager.state.settings.autoCheckUpdates)
   quickProgress = new QuickProgressWindow(() => cliSession.snapshot(), () => closing, quitIfIdleAfterQuickProgress)
-  manager.state.contextMenu = await contextMenuRegistered()
+  manager.state.contextMenu = await contextMenuRegistered(app.isPackaged ? app.getPath('exe') : undefined)
   const icon = nativeImage.createFromPath(join(app.getAppPath(), 'resources/icon.png')).resize({ width: 20, height: 20 })
   tray = new Tray(icon)
   tray.on('double-click', showWindow)

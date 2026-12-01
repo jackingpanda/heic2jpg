@@ -4,61 +4,128 @@ import { dirname, isAbsolute, resolve } from 'node:path'
 
 const exec = promisify(execFile)
 const root = 'HKCU\\Software\\Classes\\'
+const appRegistryKey = 'HKCU\\Software\\HEIC2JPG'
+const disabledValueName = 'ContextMenuDisabled'
 const fileAssociations = ['SystemFileAssociations\\.heic', 'SystemFileAssociations\\.heif']
-const win11ClassicKey = `${root}CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}`
-const win11InprocKey = `${win11ClassicKey}\\InprocServer32`
-const explorerKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer'
+
+export type RegRunner = (args: string[]) => Promise<{ stdout: string; stderr: string }>
+
+export interface RegistryEntrySpec {
+  key: string
+  commandKey: string
+  title: string
+  icon: string
+  command: string
+  multiSelect: boolean
+  multiSelectModel?: 'Player'
+}
 
 interface VerbConfig {
   key: string
   title: string
   command: (exe: string) => string
-  multiSelect?: boolean
+  multiSelect: boolean
 }
 
 const verbConfigs: VerbConfig[] = [
   ...fileAssociations.flatMap(ext => [
     { key: `${root}${ext}\\shell\\HEIC2JPG`, title: 'Convert to JPG', command: (exe: string) => `"${exe}" --convert "%1"`, multiSelect: true },
-    { key: `${root}${ext}\\shell\\HEIC2JPG.Folder`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder-of "%1"` }
+    { key: `${root}${ext}\\shell\\HEIC2JPG.Folder`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder-of "%1"`, multiSelect: false }
   ]),
-  { key: `${root}Directory\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%V"` },
-  { key: `${root}Directory\\Background\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%V"` },
-  { key: `${root}Folder\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%1"` }
+  { key: `${root}Directory\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%V"`, multiSelect: false },
+  { key: `${root}Directory\\Background\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%V"`, multiSelect: false },
+  { key: `${root}Folder\\shell\\HEIC2JPG`, title: 'Convert all HEIC in this folder', command: (exe: string) => `"${exe}" --convert-folder "%1"`, multiSelect: false }
 ]
 
-const reg = (args: string[]) => exec('reg.exe', args, { windowsHide: true, timeout: 10000 })
+const defaultReg: RegRunner = args => exec('reg.exe', args, { windowsHide: true, timeout: 10000 })
 
-export async function contextMenuRegistered(): Promise<boolean> {
-  if (process.platform !== 'win32') return false
-  try { await reg(['query', `${verbConfigs[0].key}\\command`]); return true } catch { return false }
+/** Returns the 7 HKCU Explorer context-menu verb entries for the given executable. */
+export function expectedRegistryEntries(executable: string): RegistryEntrySpec[] {
+  return verbConfigs.map(({ key, title, command, multiSelect }) => ({
+    key,
+    commandKey: `${key}\\command`,
+    title,
+    icon: `"${executable}",0`,
+    command: command(executable),
+    multiSelect,
+    ...(multiSelect ? { multiSelectModel: 'Player' as const } : {})
+  }))
 }
 
-export async function setContextMenu(enabled: boolean, executable: string): Promise<boolean> {
-  if (process.platform !== 'win32') throw new Error('Explorer integration is available on Windows.')
+function parseRegValue(stdout: string, valueName?: string): string | undefined {
+  const pattern = valueName
+    ? new RegExp(`^\\s*${valueName}\\s+REG_\\w+\\s+(.+)$`, 'im')
+    : /^\s+.+?\s+REG_(?:SZ|EXPAND_SZ)\s+(.+)$/m
+  const match = stdout.match(pattern)
+  if (!match) return undefined
+  const value = match[1].trim()
+  return value && value !== '(value not set)' ? value : undefined
+}
+
+function extractCommandExecutable(commandValue: string): string {
+  const trimmed = commandValue.trim()
+  if (trimmed.startsWith('"')) {
+    const closing = trimmed.indexOf('"', 1)
+    return closing > 1 ? trimmed.slice(1, closing) : ''
+  }
+  return trimmed.split(/\s+/)[0] ?? ''
+}
+
+export async function contextMenuRegistered(executable?: string, runner: RegRunner = defaultReg): Promise<boolean> {
+  if (runner === defaultReg && process.platform !== 'win32') return false
+  for (const entry of expectedRegistryEntries(executable ?? '')) {
+    let commandValue: string | undefined
+    try {
+      const { stdout } = await runner(['query', entry.commandKey, '/ve'])
+      commandValue = parseRegValue(stdout)
+    } catch {
+      return false
+    }
+    if (!commandValue) return false
+    if (executable !== undefined && extractCommandExecutable(commandValue).toLowerCase() !== executable.toLowerCase()) {
+      return false
+    }
+    if (entry.multiSelectModel) {
+      try {
+        const { stdout } = await runner(['query', entry.key, '/v', 'MultiSelectModel'])
+        if (parseRegValue(stdout, 'MultiSelectModel') !== entry.multiSelectModel) return false
+      } catch {
+        return false
+      }
+    } else {
+      let hasMultiSelect = false
+      try {
+        const { stdout } = await runner(['query', entry.key, '/v', 'MultiSelectModel'])
+        hasMultiSelect = parseRegValue(stdout, 'MultiSelectModel') !== undefined
+      } catch {
+        hasMultiSelect = false
+      }
+      if (hasMultiSelect) return false
+    }
+  }
+  return true
+}
+
+export async function setContextMenu(enabled: boolean, executable: string, runner: RegRunner = defaultReg): Promise<boolean> {
+  if (runner === defaultReg && process.platform !== 'win32') throw new Error('Explorer integration is available on Windows.')
   if (!enabled) {
     for (const { key } of verbConfigs) {
-      try { await reg(['delete', key, '/f']) }
-      catch { try { await reg(['query', key]); throw new Error('Could not remove the Explorer menu.') } catch (error) { if ((error as Error).message === 'Could not remove the Explorer menu.') throw error } }
+      try { await runner(['delete', key, '/f']) }
+      catch { try { await runner(['query', key]); throw new Error('Could not remove the Explorer menu.') } catch (error) { if ((error as Error).message === 'Could not remove the Explorer menu.') throw error } }
     }
-    try { await reg(['delete', win11ClassicKey, '/f']) } catch { /* ignore if already absent */ }
+    await runner(['add', appRegistryKey, '/v', disabledValueName, '/t', 'REG_DWORD', '/d', '1', '/f'])
     return false
   }
-  for (const { key, title, command, multiSelect } of verbConfigs) {
-    await reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', title, '/f'])
-    await reg(['add', key, '/v', 'Icon', '/t', 'REG_SZ', '/d', `"${executable}",0`, '/f'])
-    if (multiSelect) {
-      await reg(['add', key, '/v', 'MultiSelectModel', '/t', 'REG_SZ', '/d', 'Player', '/f'])
+  try { await runner(['delete', appRegistryKey, '/v', disabledValueName, '/f']) } catch { /* ignore if already absent */ }
+  for (const entry of expectedRegistryEntries(executable)) {
+    await runner(['add', entry.key, '/ve', '/t', 'REG_SZ', '/d', entry.title, '/f'])
+    await runner(['add', entry.key, '/v', 'Icon', '/t', 'REG_SZ', '/d', entry.icon, '/f'])
+    if (entry.multiSelectModel) {
+      await runner(['add', entry.key, '/v', 'MultiSelectModel', '/t', 'REG_SZ', '/d', entry.multiSelectModel, '/f'])
     } else {
-      try { await reg(['delete', key, '/v', 'MultiSelectModel', '/f']) } catch { /* ignore if absent */ }
+      try { await runner(['delete', entry.key, '/v', 'MultiSelectModel', '/f']) } catch { /* ignore if absent */ }
     }
-    await reg(['add', `${key}\\command`, '/ve', '/t', 'REG_SZ', '/d', command(executable), '/f'])
-  }
-  // Enable direct classic context menu on Windows 11 (bypasses "Show more options")
-  try {
-    await reg(['add', win11InprocKey, '/f', '/ve'])
-    await reg(['add', explorerKey, '/v', 'MultipleInvokePromptMinimum', '/t', 'REG_DWORD', '/d', '500', '/f'])
-  } catch {
-    // Non-fatal if policy prevents modifying explorer settings
+    await runner(['add', entry.commandKey, '/ve', '/t', 'REG_SZ', '/d', entry.command, '/f'])
   }
   return true
 }
