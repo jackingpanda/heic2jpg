@@ -2,8 +2,8 @@ import { app, BrowserWindow, ipcMain, dialog, shell, Notification, Tray, Menu, n
 import { release as osRelease } from 'node:os'
 import { autoUpdater } from 'electron-updater'
 import { version as applicationVersion } from '../../package.json'
-import { join, dirname, isAbsolute } from 'node:path'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { join, dirname, isAbsolute, extname, resolve as resolvePath } from 'node:path'
+import { readFile, writeFile, mkdir, opendir } from 'node:fs/promises'
 import { QuickProgressWindow } from './quick-progress'
 import { applicationIcon, applicationWindowDetails, applyWindowBranding } from './branding'
 import type { QuickProgressState, AppInfo } from '../shared/types'
@@ -38,22 +38,46 @@ let quickFinishedAt = 0
 let quickMessage: string | undefined
 let quickSession = false
 let quickCancelEpoch = 0
+let quickSessionId = 0
+let quickSiblingFolder: string | undefined
+let quickSiblingCount = 0
 const dataDirectory = app.getPath('userData')
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) app.quit()
+
+async function countSiblingHeic(filePath: string): Promise<{ folder: string; count: number }> {
+  const folder = dirname(filePath)
+  try {
+    const dir = await opendir(folder)
+    let count = 0
+    const targetFile = resolvePath(filePath).toLowerCase()
+    for await (const entry of dir) {
+      if (entry.isFile() && /\.hei[cf]$/i.test(extname(entry.name))) {
+        const full = resolvePath(folder, entry.name).toLowerCase()
+        if (full !== targetFile) count++
+      }
+    }
+    return { folder, count }
+  } catch {
+    return { folder, count: 0 }
+  }
+}
 
 function quickSnapshot(): QuickProgressState {
   return {
     phase: manager.state.stopping && quickPhase === 'converting' ? 'stopping' : quickPhase,
     photos: manager.state.photos.filter(photo => quickIds.has(photo.id)),
     startedAt: quickStartedAt, finishedAt: quickFinishedAt, pending: cliPending.length > 0,
-    theme: manager.state.settings.theme, message: quickMessage
+    theme: manager.state.settings.theme, message: quickMessage,
+    siblingCount: quickSiblingCount, siblingFolder: quickSiblingFolder
   }
 }
 function announceCliRequest(): void {
   if (!manager || !quickProgress) return
   if (!quickSession || quickPhase === 'complete') {
+    quickSessionId++
     quickIds = new Set(); quickStartedAt = Date.now(); quickFinishedAt = 0; quickMessage = undefined; quickPhase = 'waiting'; quickSession = true
+    quickSiblingFolder = undefined; quickSiblingCount = 0
   }
   if (manager.state.settings.silentMode) void quickProgress.show().catch(error => notify('Could not show progress', error.message))
   else void showWindow()
@@ -113,21 +137,37 @@ async function flushCli(): Promise<void> {
   if (manager.state.running || manager.state.scanning) { quickProgress.update(); cliTimer = setTimeout(() => void flushCli(), 800); return }
   const incoming = cliPending; cliPending = []
   const cancelEpoch = quickCancelEpoch
+  const sessionId = quickSessionId
   try {
     quickPhase = 'scanning'; quickProgress.update()
     const requested = await manager.add(incoming, true)
-    for (const id of requested) quickIds.add(id)
-    const ready = manager.state.photos.filter(p => requested.includes(p.id) && p.status === 'queued').map(p => p.id)
-    if (cancelEpoch !== quickCancelEpoch) {
-      for (const photo of manager.state.photos) if (ready.includes(photo.id)) photo.status = 'cancelled'
+    if (cancelEpoch !== quickCancelEpoch || sessionId !== quickSessionId) {
+      for (const photo of manager.state.photos) if (requested.includes(photo.id) && photo.status === 'queued') photo.status = 'cancelled'
       manager.publish(true)
       return
+    }
+    for (const id of requested) quickIds.add(id)
+    const ready = manager.state.photos.filter(p => requested.includes(p.id) && p.status === 'queued').map(p => p.id)
+    if (incoming.length === 1 && requested.length === 1) {
+      const firstPhoto = manager.state.photos.find(p => p.id === requested[0])
+      if (firstPhoto) {
+        const { folder, count } = await countSiblingHeic(firstPhoto.path)
+        if (sessionId === quickSessionId && count > 0) {
+          quickSiblingFolder = folder
+          quickSiblingCount = count
+        }
+      }
+    } else {
+      quickSiblingFolder = undefined
+      quickSiblingCount = 0
     }
     if (ready.length) { quickPhase = 'converting'; quickProgress.update(); await manager.start(ready, true) }
     else if (!requested.length) quickMessage = manager.state.scanWarnings[0] || 'No HEIC photos were found in this selection.'
   } catch (error) { quickMessage = (error as Error).message; notify('Could not convert selection', quickMessage) }
   finally {
-    quickPhase = cliPending.length ? 'waiting' : 'complete'; quickFinishedAt = Date.now(); quickProgress.update()
+    if (sessionId === quickSessionId) {
+      quickPhase = cliPending.length ? 'waiting' : 'complete'; quickFinishedAt = Date.now(); quickProgress.update()
+    }
     if (cliPending.length) { clearTimeout(cliTimer); cliTimer = setTimeout(() => void flushCli(), 700) }
   }
 }
@@ -160,6 +200,17 @@ function registerIpc(): void {
     'quick:reveal': () => {
       const photo = manager.state.photos.find(p => quickIds.has(p.id) && p.status === 'done')
       if (photo?.outputPath) shell.showItemInFolder(photo.outputPath)
+    },
+    'quick:convert-folder': async () => {
+      if (quickSiblingFolder && !manager.state.running && !manager.state.scanning) {
+        const target = quickSiblingFolder
+        quickSiblingCount = 0
+        quickSiblingFolder = undefined
+        cliPending = [target]
+        announceCliRequest()
+        clearTimeout(cliTimer)
+        cliTimer = setTimeout(() => void flushCli(), 100)
+      }
     }
   }
   for (const [channel, handler] of Object.entries(quickHandlers)) ipcMain.handle(channel, event => {

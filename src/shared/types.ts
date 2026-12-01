@@ -40,6 +40,8 @@ export interface QuickProgressState {
   phase: 'waiting' | 'scanning' | 'converting' | 'stopping' | 'complete'
   photos: Photo[]; startedAt: number; finishedAt: number; pending: boolean
   theme: Settings['theme']; message?: string
+  siblingCount?: number
+  siblingFolder?: string
 }
 export interface QuickProgressApi {
   snapshot(): Promise<QuickProgressState>
@@ -48,6 +50,7 @@ export interface QuickProgressApi {
   openApp(): Promise<void>
   cancel(): Promise<void>
   reveal(): Promise<void>
+  convertFolder?(): Promise<void>
 }
 export interface DesktopApi {
   appInfo(): Promise<AppInfo>

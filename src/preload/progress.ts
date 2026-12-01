@@ -7,6 +7,7 @@ const api: QuickProgressApi = {
   openApp: () => ipcRenderer.invoke('quick:open'),
   cancel: () => ipcRenderer.invoke('quick:cancel'),
   reveal: () => ipcRenderer.invoke('quick:reveal'),
+  convertFolder: () => ipcRenderer.invoke('quick:convert-folder'),
   subscribe: callback => {
     const listener = (_event: unknown, state: QuickProgressState) => callback(state)
     ipcRenderer.on('quick:state', listener)

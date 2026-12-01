@@ -17,10 +17,17 @@
   Pop $0
 !macroend
 
-!macro HEIC2JPGQuickVerb key arguments
-  WriteRegStr HKCU "${key}" "" "Convert to JPG"
+!macro HEIC2JPGQuickVerb key title arguments
+  WriteRegStr HKCU "${key}" "" "${title}"
   WriteRegStr HKCU "${key}" "Icon" '"$INSTDIR\HEIC2JPG.exe",0'
   WriteRegStr HKCU "${key}" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "${key}\command" "" '"$INSTDIR\HEIC2JPG.exe" ${arguments}'
+!macroend
+
+!macro HEIC2JPGFolderVerb key title arguments
+  WriteRegStr HKCU "${key}" "" "${title}"
+  WriteRegStr HKCU "${key}" "Icon" '"$INSTDIR\HEIC2JPG.exe",0'
+  DeleteRegValue HKCU "${key}" "MultiSelectModel"
   WriteRegStr HKCU "${key}\command" "" '"$INSTDIR\HEIC2JPG.exe" ${arguments}'
 !macroend
 
@@ -31,10 +38,15 @@
   !insertmacro MUI_HEADER_TEXT "Configuring Explorer integration" "Restoring your right-click preferences and finalizing installation."
   ReadRegDWORD $0 HKCU "Software\HEIC2JPG" "RestoreContextMenu"
   ${If} $0 == 1
-    !insertmacro HEIC2JPGQuickVerb "Software\Classes\SystemFileAssociations\.heic\shell\HEIC2JPG" '--convert "%1"'
-    !insertmacro HEIC2JPGQuickVerb "Software\Classes\SystemFileAssociations\.heif\shell\HEIC2JPG" '--convert "%1"'
-    !insertmacro HEIC2JPGQuickVerb "Software\Classes\Directory\shell\HEIC2JPG" '--convert-folder "%V"'
-    !insertmacro HEIC2JPGQuickVerb "Software\Classes\Directory\Background\shell\HEIC2JPG" '--convert-folder "%V"'
+    !insertmacro HEIC2JPGQuickVerb "Software\Classes\SystemFileAssociations\.heic\shell\HEIC2JPG" "Convert to JPG" '--convert "%1"'
+    !insertmacro HEIC2JPGFolderVerb "Software\Classes\SystemFileAssociations\.heic\shell\HEIC2JPG.Folder" "Convert all HEIC in this folder" '--convert-folder-of "%1"'
+    !insertmacro HEIC2JPGQuickVerb "Software\Classes\SystemFileAssociations\.heif\shell\HEIC2JPG" "Convert to JPG" '--convert "%1"'
+    !insertmacro HEIC2JPGFolderVerb "Software\Classes\SystemFileAssociations\.heif\shell\HEIC2JPG.Folder" "Convert all HEIC in this folder" '--convert-folder-of "%1"'
+    !insertmacro HEIC2JPGFolderVerb "Software\Classes\Directory\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%V"'
+    !insertmacro HEIC2JPGFolderVerb "Software\Classes\Directory\Background\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%V"'
+    !insertmacro HEIC2JPGFolderVerb "Software\Classes\Folder\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%1"'
+    WriteRegStr HKCU "Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32" "" ""
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer" "MultipleInvokePromptMinimum" 500
   ${EndIf}
   DeleteRegValue HKCU "Software\HEIC2JPG" "RestoreContextMenu"
   DeleteRegKey /ifempty HKCU "Software\HEIC2JPG"
@@ -45,9 +57,13 @@
 !macro customUnInstall
   ${IfNot} ${isUpdated}
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.heic\shell\HEIC2JPG"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.heic\shell\HEIC2JPG.Folder"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.heif\shell\HEIC2JPG"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.heif\shell\HEIC2JPG.Folder"
   DeleteRegKey HKCU "Software\Classes\Directory\shell\HEIC2JPG"
   DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\HEIC2JPG"
+  DeleteRegKey HKCU "Software\Classes\Folder\shell\HEIC2JPG"
+  DeleteRegKey HKCU "Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
   DeleteRegKey /ifempty HKCU "Software\HEIC2JPG"
   ${EndIf}
 !macroend

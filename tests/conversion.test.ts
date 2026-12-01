@@ -56,6 +56,7 @@ describe('input and settings validation', () => {
   })
   it('parses Explorer arguments with spaces without treating flags as paths', () => {
     expect(parsePaths(['app.exe', '--convert', 'C:\\My photos\\a.heic', '--qa'])).toEqual(['C:\\My photos\\a.heic'])
+    expect(parsePaths(['app.exe', '--convert-folder-of', 'C:\\My photos\\a.heic'])).toEqual(['C:\\My photos'])
     expect(parsePaths(['app.exe'])).toEqual([])
   })
 })
