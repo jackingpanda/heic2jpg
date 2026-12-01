@@ -13,8 +13,7 @@ import { conversionReport } from '../shared/input-diagnostics'
 import { UpdateService } from './update-service'
 import { validateReport, formatReport, reportDestination } from './support'
 import { ConversionManager } from './manager'
-import { loadSettings, storeSettings } from './settings'
-import { validateSettings } from '../shared/validation'
+import { loadSettings, resolveSettingsUpdate, storeSettings } from './settings'
 import { parsePaths, contextMenuRegistered, setContextMenu } from './context-menu'
 import { CliSessionCoordinator } from './cli-session'
 
@@ -231,8 +230,7 @@ function registerIpc(): void {
     },
     cancel: () => manager.cancel(), remove: (ids: unknown) => manager.remove(validIds(ids)), retry: (ids: unknown) => manager.retry(validIds(ids)),
     settings: async (value: unknown) => {
-      if (manager.state.running) throw new Error('Settings are locked during conversion.')
-      const settings = validateSettings(value)
+      const settings = resolveSettingsUpdate(manager.state.settings, value, manager.state.running || manager.state.scanning)
       settingsWrite = settingsWrite.catch(() => {}).then(() => storeSettings(dataDirectory, settings))
       await settingsWrite; manager.state.settings = settings; updates.setAutomatic(settings.autoCheckUpdates); manager.publish(true)
     },

@@ -68,6 +68,47 @@ async function main() {
   await until(async () => (await snapshot()).phase === 'complete', 'GUI Explorer conversion', 120);
   assert.equal((await snapshot()).photos.filter(p => p.status === 'done').length, 1);
   assert.equal((await fs.stat(path.join(directory, 'with-gui.jpg'))).size > 0, true);
+  // 3-button footer with siblingCount must fit inside the 404px popup without clipping or wrapping.
+  const footerMetrics = await evaluate(`(() => {
+    const footer = document.querySelector('.quick-footer');
+    const footerRect = footer.getBoundingClientRect();
+    const buttons = [...footer.querySelectorAll('button')];
+    return {
+      count: buttons.length,
+      footerOverflow: footer.scrollWidth > footer.clientWidth + 1,
+      buttons: buttons.map(b => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent, height: r.height, rightOverflow: r.right > footerRect.right + 1, selfOverflow: b.scrollWidth > b.clientWidth + 1 };
+      }),
+    };
+  })()`);
+  assert.equal(footerMetrics.count, 3, `Expected 3 buttons in quick footer, got ${JSON.stringify(footerMetrics)}`);
+  assert.equal(footerMetrics.footerOverflow, false, `Quick footer clipped/overflowed: ${JSON.stringify(footerMetrics)}`);
+  for (const b of footerMetrics.buttons) {
+    assert.ok(b.height <= 32, `Button wrapped vertically: ${JSON.stringify(b)}`);
+    assert.equal(b.rightOverflow, false, `Button clipped right edge: ${JSON.stringify(b)}`);
+    assert.equal(b.selfOverflow, false, `Button text overflowed: ${JSON.stringify(b)}`);
+  }
+  // Clearing the main app queue must not wipe the completed QuickProgress popup stats.
+  await full.webContents.executeJavaScript('(async () => { const s = await window.desktop.snapshot(); await window.desktop.remove(s.photos.map(p => p.id)); })()');
+  await until(() => full.webContents.executeJavaScript('document.querySelectorAll(".file-row").length === 0'), 'main queue cleared');
+  await wait(250);
+  assert.equal(await evaluate('document.querySelector(".quick-copy h1").textContent'), 'Your JPEGs are ready');
+  assert.equal(await evaluate('document.querySelector(".quick-meter-label span").textContent'), '1 of 1 processed');
+  // Combined diagnostic summary + siblingCount notice must preserve siblingCount.
+  const currentQuick = await snapshot();
+  popup.webContents.send('quick:state', {
+    ...currentQuick,
+    startedAt: currentQuick.startedAt + 999,
+    siblingCount: 2,
+    photos: [{
+      id: 'diag-1', path: path.join(directory, 'diag.heic'), name: 'diag.heic', size: 100, status: 'done', copiedUnchanged: true,
+      inputDiagnostic: { code: 'FORMAT_MISMATCH', detectedFormat: 'JPEG', expectedFormat: 'HEIC/HEIF', signature: 'FF D8 FF', recommendation: 'Copy unchanged' }
+    }]
+  });
+  await until(() => evaluate('document.querySelector(".quick-copy p").textContent.includes("2 more in folder")'), 'combined diagnostic + sibling subtitle');
+  const combinedSubtitle = await evaluate('document.querySelector(".quick-copy p").textContent');
+  assert.ok(combinedSubtitle.includes('JPG copy saved without recompression') && combinedSubtitle.includes('2 more in folder'), `Expected combined subtitle, got: ${combinedSubtitle}`);
   assert.equal(errors.length, 0, errors.join('\n'));
   await fs.rm(path.join(root, '.test-output/quick-error.txt'), { force: true });
   const report = { appVersion: require('../package.json').version, electron: process.versions.electron, popup: popup.getSize(), realConversions: 3, repeatedSelection: '3 skipped', safeStop: true, isolatedPreload: true, autoConvertWithMainApp: true, rendererErrors: errors };
