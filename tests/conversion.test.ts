@@ -1,11 +1,22 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, writeFile, copyFile, stat, readdir } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { inspectPhoto, scanPhotos, isHeicHeader } from '../src/main/conversion/scanner'
 import { convertPhoto, commitOutput } from '../src/main/conversion/converter'
-import { exiftool } from '../src/main/conversion/metadata'
+import {
+  ExifToolSession,
+  areTagValuesEquivalent,
+  closeExifTool,
+  exiftool,
+  parseImageTraits,
+  readImageTraits,
+  transferMetadata,
+} from '../src/main/conversion/metadata'
 import { validateSettings } from '../src/shared/validation'
 import { defaults, type Settings, type Photo } from '../src/shared/types'
 import { parsePaths } from '../src/main/context-menu'
@@ -29,6 +40,65 @@ beforeAll(async () => {
   metadataPhoto = await inspectPhoto(input)
   metadataSettings = { ...defaults, outputMode: 'custom', outputPath: join(directory, 'output') }
 }, 60000)
+
+afterAll(async () => {
+  await closeExifTool()
+})
+
+function createMockExifToolProcess(
+  handler: (
+    payload: string,
+    proc: EventEmitter & {
+      stdin: PassThrough
+      stdout: PassThrough
+      stderr: PassThrough
+      kill: ReturnType<typeof vi.fn>
+      exitCode: number | null
+      killed: boolean
+    }
+  ) => void
+) {
+  const proc = new EventEmitter() as EventEmitter & {
+    stdin: PassThrough
+    stdout: PassThrough
+    stderr: PassThrough
+    kill: ReturnType<typeof vi.fn>
+    exitCode: number | null
+    killed: boolean
+  }
+  proc.stdin = new PassThrough()
+  proc.stdout = new PassThrough()
+  proc.stderr = new PassThrough()
+  proc.exitCode = null
+  proc.killed = false
+  proc.kill = vi.fn(() => {
+    proc.killed = true
+    proc.exitCode = 1
+    queueMicrotask(() => {
+      proc.emit('exit', 1, 'SIGTERM')
+      proc.emit('close', 1, 'SIGTERM')
+    })
+    return true
+  })
+  let buffer = ''
+  proc.stdin.on('data', chunk => {
+    buffer += chunk.toString('utf8')
+    const match = buffer.match(/-execute(\d+)\r?\n/)
+    if (match && match.index !== undefined) {
+      const end = match.index + match[0].length
+      const command = buffer.slice(0, end)
+      buffer = buffer.slice(end)
+      handler(command, proc)
+    } else if (buffer.includes('-stay_open\nFalse\n')) {
+      proc.exitCode = 0
+      queueMicrotask(() => {
+        proc.emit('exit', 0, null)
+        proc.emit('close', 0, null)
+      })
+    }
+  })
+  return proc
+}
 
 describe('input and settings validation', () => {
   it('accepts a JPEG-named HEIC for unchanged copying and rejects an empty HEIC', async () => {
@@ -119,5 +189,240 @@ describe('real HEIC conversion', () => {
     const corrupt = await inspectPhoto(input)
     await expect(convertPhoto({ photo: corrupt, settings: { ...defaults, preserveMetadata: false } })).rejects.toThrow()
     expect((await readdir(directory)).some(p => p === 'corrupt.jpg' || p.startsWith('.heic2jpg-'))).toBe(false)
+  }, 60000)
+})
+
+describe('persistent ExifTool and metadata accuracy', () => {
+  it('handles GPS rational precision differences without false metadata warnings', () => {
+    expect(areTagValuesEquivalent('GPSLatitude', 13.7500000001, 13.75)).toBe(true)
+    expect(areTagValuesEquivalent('GPSLongitude', 100.5000000002, 100.5)).toBe(true)
+    expect(areTagValuesEquivalent('GPSLatitude', 13.76, 13.75)).toBe(false)
+    expect(areTagValuesEquivalent('GPSLatitude', 0, null)).toBe(false)
+    expect(areTagValuesEquivalent('GPSLatitude', 13.75, undefined)).toBe(false)
+    expect(areTagValuesEquivalent('Make', 'Apple', 'Apple')).toBe(true)
+    expect(areTagValuesEquivalent('Make', 'Apple', 'Samsung')).toBe(false)
+  })
+
+  it('removes stale unrotated EXIF thumbnail when pixels are rotated', async () => {
+    const input = join(directory, 'thumb-portrait.heic')
+    const thumb = join(directory, 'thumb.jpg')
+    const outStripped = join(directory, 'out-stripped.jpg')
+    const outKept = join(directory, 'out-kept.jpg')
+    await copyFile(fixture, input)
+    await sharp({ create: { width: 160, height: 120, channels: 3, background: '#f00' } }).jpeg().toFile(thumb)
+    await exiftool(['-overwrite_original', '-Orientation#=6', `-ThumbnailImage<=${thumb}`, input])
+    await sharp({ create: { width: 854, height: 1280, channels: 3, background: '#0f0' } }).jpeg().toFile(outStripped)
+    await copyFile(outStripped, outKept)
+
+    const warningStripped = await transferMetadata(input, outStripped, 854, 1280, { stripThumbnail: true })
+    expect(warningStripped).toBeUndefined()
+    const [strippedTags] = JSON.parse(await exiftool(['-j', '-n', '-Orientation', '-ThumbnailImage', outStripped]))
+    expect(strippedTags.Orientation).toBe(1)
+    expect(strippedTags.ThumbnailImage).toBeUndefined()
+
+    await transferMetadata(input, outKept, 854, 1280, { stripThumbnail: false })
+    const [keptTags] = JSON.parse(await exiftool(['-j', '-n', '-ThumbnailImage', outKept]))
+    expect(keptTags.ThumbnailImage).toBeDefined()
+  }, 60000)
+
+  it('attaches fallback P3 ICC profile when fallbackP3IccPath is provided', async () => {
+    const p3Sample = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#f00' } }).withIccProfile('p3').jpeg().toBuffer()
+    const p3Icc = (await sharp(p3Sample).metadata()).icc!
+    const iccPath = join(directory, 'p3.icc')
+    await writeFile(iccPath, p3Icc)
+    const outJpg = join(directory, 'out-p3.jpg')
+    await sharp({ create: { width: 1280, height: 854, channels: 3, background: '#0f0' } }).jpeg().toFile(outJpg)
+
+    const warning = await transferMetadata(photo.path, outJpg, 1280, 854, { fallbackP3IccPath: iccPath })
+    expect(warning).toBeUndefined()
+    const meta = await sharp(outJpg).metadata()
+    expect(meta.icc).toEqual(p3Icc)
+  }, 60000)
+
+  it('reads image traits in a single call and normalizes color primaries from ColorPrimaries or ColorRepresentation', async () => {
+    const input = join(directory, 'traits.heic')
+    await copyFile(fixture, input)
+    await exiftool(['-overwrite_original', '-Orientation#=8', input])
+    const traits = await readImageTraits(input)
+    expect(traits).toEqual({
+      orientation: 8,
+      rotation: 0,
+      colorRepresentation: '',
+      colorPrimaries: '',
+      transferCharacteristics: '',
+      hasIccProfile: false,
+    })
+
+    const p3Jpg = join(directory, 'traits-p3.jpg')
+    await sharp({ create: { width: 4, height: 4, channels: 3, background: '#f00' } }).withIccProfile('p3').jpeg().toFile(p3Jpg)
+    const p3Traits = await readImageTraits(p3Jpg)
+    expect(p3Traits.hasIccProfile).toBe(true)
+
+    expect(parseImageTraits({ Orientation: 6, Rotation: 90, ColorRepresentation: 'nclx 12 13 6' })).toEqual({
+      orientation: 6,
+      rotation: 90,
+      colorRepresentation: 'nclx 12 13 6',
+      colorPrimaries: '12',
+      transferCharacteristics: '13',
+      hasIccProfile: false,
+    })
+    expect(parseImageTraits({ ColorPrimaries: 12, TransferCharacteristics: 16, ProfileDescription: 'Display P3' })).toEqual({
+      orientation: 1,
+      rotation: 0,
+      colorRepresentation: '',
+      colorPrimaries: '12',
+      transferCharacteristics: '16',
+      hasIccProfile: true,
+    })
+  }, 60000)
+
+  it('handles partial stdout chunks splitting {ready<seq>} and UTF-8 sequences cleanly', async () => {
+    let calls = 0
+    const proc = createMockExifToolProcess((payload, p) => {
+      calls++
+      const seq = payload.match(/-execute(\d+)/)![1]
+      if (calls === 1) {
+        const text = '[{"Note":"café"}]\r\n{ready' + seq + '}\r\n'
+        const raw = Buffer.from(text, 'utf8')
+        const splitUtf8 = raw.indexOf(Buffer.from('é', 'utf8')) + 1
+        const splitReady = raw.indexOf('{ready') + 4
+        p.stdout.write(raw.subarray(0, splitUtf8))
+        setTimeout(() => p.stdout.write(raw.subarray(splitUtf8, splitReady)), 5)
+        setTimeout(() => p.stdout.write(raw.subarray(splitReady, raw.length - 2)), 10)
+        setTimeout(() => p.stdout.write(raw.subarray(raw.length - 2)), 15)
+      } else {
+        p.stdout.write(`[{"ok":true}]\r\n{ready${seq}}\r\n`)
+      }
+    })
+    const session = new ExifToolSession({
+      spawnProcess: () => proc as unknown as ChildProcessWithoutNullStreams,
+    })
+    try {
+      const first = await session.run(['-j', 'a.heic'])
+      expect(JSON.parse(first)).toEqual([{ Note: 'café' }])
+      const second = await session.run(['-j', 'b.heic'])
+      expect(JSON.parse(second)).toEqual([{ ok: true }])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('rejects on ^Error: in stderr without breaking subsequent commands on the session', async () => {
+    const missing = join(directory, 'does-not-exist.heic')
+    const session = new ExifToolSession()
+    try {
+      await expect(session.run(['-j', missing])).rejects.toThrow(/Error:/i)
+      const ok = await session.run(['-j', '-FileType', photo.path])
+      expect(JSON.parse(ok)[0].FileType).toBe('HEIF')
+    } finally {
+      await session.close()
+    }
+  }, 60000)
+
+  it('kills and resets child process on command timeout and recovers on next call', async () => {
+    let spawns = 0
+    let firstProc: ReturnType<typeof createMockExifToolProcess> | undefined
+    const session = new ExifToolSession({
+      timeoutMs: 40,
+      spawnProcess: () => {
+        spawns++
+        const proc = createMockExifToolProcess((payload, p) => {
+          const seq = payload.match(/-execute(\d+)/)![1]
+          if (spawns === 1) {
+            return
+          }
+          p.stdout.write(`[{"recovered":true}]\r\n{ready${seq}}\r\n`)
+        })
+        if (spawns === 1) firstProc = proc
+        return proc as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    try {
+      await expect(session.run(['-j', 'slow.heic'])).rejects.toThrow(/timed out/i)
+      expect(firstProc?.kill).toHaveBeenCalledTimes(1)
+      const result = await session.run(['-j', 'fast.heic'])
+      expect(spawns).toBe(2)
+      expect(JSON.parse(result)).toEqual([{ recovered: true }])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('resets state on unexpected child exit and respawns on next call', async () => {
+    let spawns = 0
+    const session = new ExifToolSession({
+      spawnProcess: () => {
+        spawns++
+        return createMockExifToolProcess((payload, p) => {
+          const seq = payload.match(/-execute(\d+)/)![1]
+          if (spawns === 1) {
+            p.exitCode = 137
+            p.emit('exit', 137, null)
+            p.emit('close', 137, null)
+            return
+          }
+          p.stdout.write(`[{"respawned":true}]\r\n{ready${seq}}\r\n`)
+        }) as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    try {
+      await expect(session.run(['-j', 'crash.heic'])).rejects.toThrow(/exited/i)
+      const result = await session.run(['-j', 'after-crash.heic'])
+      expect(spawns).toBe(2)
+      expect(JSON.parse(result)).toEqual([{ respawned: true }])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it('serializes concurrent calls safely on a single persistent ExifTool process', async () => {
+    let spawns = 0
+    let inFlight = 0
+    let maxInFlight = 0
+    const order: string[] = []
+    const session = new ExifToolSession({
+      spawnProcess: () => {
+        spawns++
+        return createMockExifToolProcess((payload, p) => {
+          inFlight++
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          const seq = payload.match(/-execute(\d+)/)![1]
+          order.push(seq)
+          setTimeout(() => {
+            inFlight--
+            if (seq === '2') {
+              p.stderr.write('Error: simulated failure\r\n')
+              p.stdout.write(`{ready${seq}}\r\n`)
+            } else {
+              p.stdout.write(`[{"seq":${seq}}]\r\n{ready${seq}}\r\n`)
+            }
+          }, 5)
+        }) as unknown as ChildProcessWithoutNullStreams
+      },
+    })
+    try {
+      const settled = await Promise.allSettled([
+        session.run(['-j', '1.heic']),
+        session.run(['-j', '2.heic']),
+        session.run(['-j', '3.heic']),
+      ])
+      expect(spawns).toBe(1)
+      expect(maxInFlight).toBe(1)
+      expect(order).toEqual(['1', '2', '3'])
+      expect(settled[0].status).toBe('fulfilled')
+      expect(settled[1].status).toBe('rejected')
+      expect(settled[2].status).toBe('fulfilled')
+    } finally {
+      await session.close()
+    }
+
+    const results = await Promise.all([
+      exiftool(['-j', '-FileName', photo.path]),
+      exiftool(['-j', '-FileType', photo.path]),
+      exiftool(['-j', '-ImageWidth', photo.path]),
+    ])
+    expect(JSON.parse(results[0])[0].FileName).toBe('A photo with spaces & symbols.heic')
+    expect(JSON.parse(results[1])[0].FileType).toBe('HEIF')
+    expect(JSON.parse(results[2])[0].ImageWidth).toBe(1280)
   }, 60000)
 })

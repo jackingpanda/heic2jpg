@@ -1,6 +1,15 @@
 import { parentPort } from 'node:worker_threads'
 import { convertPhoto } from './converter'
+import { closeExifTool } from './metadata'
 import type { WorkerJob } from '../../shared/types'
+
+const shutdown = () => {
+  void closeExifTool()
+}
+
+parentPort?.once('close', shutdown)
+process.once('beforeExit', shutdown)
+process.once('exit', shutdown)
 
 parentPort?.on('message', async (job: WorkerJob) => {
   try {
