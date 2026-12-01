@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { copyFile, mkdir, mkdtemp, readdir } from 'node:fs/promises'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import { join, resolve } from 'node:path'
-import { ConversionManager } from '../src/main/manager'
+import { ConversionManager, type ConversionWorker } from '../src/main/manager'
 import { defaults, type Photo, type Settings, type WorkerRequest } from '../src/shared/types'
 
 const root = resolve('.test-output')
@@ -395,6 +396,171 @@ describe('ConversionManager worker lifecycle and recycling', () => {
     expect(totalJobs).toBe(6)
     expect((parallelManager as unknown as { workers: Set<unknown> }).workers.size).toBe(0)
   }, 15000)
+
+  it('spawns a fresh worker when an idle worker exits between photos instead of hanging for 120s', async () => {
+    const outDir = await mkdtemp(join(workRoot, 'idle-exit-'))
+    const workerScript = `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { join } = require('node:path');
+      parentPort.on('message', (msg) => {
+        if (msg && msg.type === 'shutdown') {
+          parentPort.postMessage({ closed: true });
+          parentPort.close();
+          return;
+        }
+        parentPort.postMessage({
+          result: { status: 'done', outputPath: join(msg.settings.outputPath, msg.photo.name + '.jpg'), outputSize: 10 },
+        });
+        if (workerData.index === 1) {
+          setTimeout(() => process.exit(0), 10);
+        }
+      });
+    `
+    const { factory, tracked } = createEvalWorkerFactory(workerScript)
+    let recycleCalls = 0
+    const manager = new ConversionManager(
+      { ...defaults, concurrency: 1, outputMode: 'custom', outputPath: outDir, recycleOriginals: true },
+      false,
+      async () => {
+        recycleCalls++
+        if (recycleCalls === 1) {
+          await tracked[0].exited
+        }
+      },
+      { maxPhotosPerWorker: 10, workerFactory: factory }
+    )
+    manager.state.photos = [makePhoto(1, workRoot), makePhoto(2, workRoot)]
+
+    const result = await Promise.race([
+      manager.start().then(() => 'finished' as const),
+      new Promise<'timed_out'>(resolveTimeout => setTimeout(() => resolveTimeout('timed_out'), 2000)),
+    ])
+
+    expect(result).toBe('finished')
+    expect(manager.state.photos.map(p => p.status)).toEqual(['done', 'done'])
+    expect(tracked).toHaveLength(2)
+    expect(tracked[0].messages.filter(m => 'photo' in m)).toHaveLength(1)
+    expect(tracked[1].messages.filter(m => 'photo' in m)).toHaveLength(1)
+    await Promise.all(tracked.map(t => t.exited))
+    expect((manager as unknown as { workers: Set<unknown> }).workers.size).toBe(0)
+  }, 10000)
+
+  it('catches idle worker error events between photos and replaces the worker cleanly', async () => {
+    const outDir = await mkdtemp(join(workRoot, 'idle-error-'))
+    class IdleErrorWorker extends EventEmitter implements ConversionWorker {
+      messages: WorkerRequest[] = []
+      postMessage(value: WorkerRequest): void {
+        this.messages.push(value)
+        if (!('photo' in value)) {
+          queueMicrotask(() => {
+            this.emit('message', { closed: true })
+            this.emit('exit', 0)
+          })
+          return
+        }
+        queueMicrotask(() => {
+          this.emit('message', {
+            result: { status: 'done', outputPath: join(value.settings.outputPath, `${value.photo.name}.jpg`), outputSize: 10 },
+          })
+        })
+      }
+      terminate = vi.fn(async () => {
+        queueMicrotask(() => this.emit('exit', 1))
+        return 1
+      })
+    }
+
+    const created: IdleErrorWorker[] = []
+    const manager = new ConversionManager(
+      { ...defaults, concurrency: 1, outputMode: 'custom', outputPath: outDir, recycleOriginals: true },
+      false,
+      async () => {
+        if (created.length === 1) {
+          await new Promise<void>(resolveDelay => {
+            setTimeout(() => {
+              created[0].emit('error', new Error('Idle worker failure'))
+              resolveDelay()
+            }, 5)
+          })
+        }
+      },
+      {
+        maxPhotosPerWorker: 10,
+        workerFactory: () => {
+          const w = new IdleErrorWorker()
+          created.push(w)
+          return w
+        },
+      }
+    )
+    manager.state.photos = [makePhoto(1, workRoot), makePhoto(2, workRoot)]
+    await manager.start()
+
+    expect(manager.state.photos.map(p => p.status)).toEqual(['done', 'done'])
+    expect(created).toHaveLength(2)
+    expect(created[0].terminate).toHaveBeenCalledTimes(1)
+    expect(created[1].messages.at(-1)).toEqual({ type: 'shutdown' })
+    expect((manager as unknown as { workers: Set<unknown> }).workers.size).toBe(0)
+  })
+
+  it('clears fallbackTimer and ignores late { closed: true } once forceTerminate() begins', async () => {
+    const outDir = await mkdtemp(join(workRoot, 'force-terminate-'))
+    class SlowTerminateWorker extends EventEmitter implements ConversionWorker {
+      terminate = vi.fn(
+        () =>
+          new Promise<number>(resolveTerminate => {
+            setTimeout(() => {
+              this.emit('exit', 1)
+              resolveTerminate(1)
+            }, 120)
+          })
+      )
+      constructor(private readonly mode: 'throw-on-shutdown' | 'timeout-then-late-closed') {
+        super()
+      }
+      postMessage(value: WorkerRequest): void {
+        if (!('photo' in value)) {
+          if (this.mode === 'throw-on-shutdown') {
+            setTimeout(() => this.emit('message', { closed: true }), 10)
+            throw new Error('Port closed')
+          }
+          setTimeout(() => this.emit('message', { closed: true }), 60)
+          return
+        }
+        queueMicrotask(() => {
+          this.emit('message', {
+            result: { status: 'done', outputPath: join(value.settings.outputPath, `${value.photo.name}.jpg`), outputSize: 10 },
+          })
+        })
+      }
+    }
+
+    // Sub-case A: postMessage({ type: 'shutdown' }) throws, terminate takes 120ms (> 40ms timeout), late { closed: true } at 10ms
+    const wA = new SlowTerminateWorker('throw-on-shutdown')
+    const managerA = new ConversionManager(
+      { ...defaults, concurrency: 1, outputMode: 'custom', outputPath: outDir },
+      false,
+      async () => {},
+      { maxPhotosPerWorker: 1, shutdownTimeoutMs: 40, workerFactory: () => wA }
+    )
+    managerA.state.photos = [makePhoto(1, workRoot)]
+    await managerA.start()
+    await new Promise(r => setTimeout(r, 80))
+    expect(wA.terminate).toHaveBeenCalledTimes(1)
+
+    // Sub-case B: timeout triggers forceTerminate at 40ms, late { closed: true } at 60ms, terminate resolves at 160ms
+    const wB = new SlowTerminateWorker('timeout-then-late-closed')
+    const managerB = new ConversionManager(
+      { ...defaults, concurrency: 1, outputMode: 'custom', outputPath: outDir },
+      false,
+      async () => {},
+      { maxPhotosPerWorker: 1, shutdownTimeoutMs: 40, workerFactory: () => wB }
+    )
+    managerB.state.photos = [makePhoto(2, workRoot)]
+    await managerB.start()
+    await new Promise(r => setTimeout(r, 80))
+    expect(wB.terminate).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ConversionManager adaptive IPC publish throttling', () => {

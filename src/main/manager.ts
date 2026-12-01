@@ -12,6 +12,7 @@ const DEFAULT_SHUTDOWN_TIMEOUT_MS = 2000
 /** Minimal worker interface satisfied by Node worker_threads.Worker and test doubles. */
 export interface ConversionWorker {
   on(event: 'message', listener: (value: WorkerReply) => void): this
+  on(event: 'error', listener: (error: Error) => void): this
   once(event: 'error', listener: (error: Error) => void): this
   once(event: 'exit', listener: (exitCode: number) => void): this
   off(event: 'message', listener: (value: WorkerReply) => void): this
@@ -106,9 +107,15 @@ export class ConversionManager extends EventEmitter {
   private spawnWorker(): ConversionWorker {
     const worker = this.workerFactory()
     this.workers.add(worker)
+    const onError = () => {
+      this.crashedWorkers.add(worker)
+      this.workers.delete(worker)
+    }
+    worker.on('error', onError)
     worker.once('exit', () => {
       this.exitedWorkers.add(worker)
       this.workers.delete(worker)
+      worker.off('error', onError)
     })
     return worker
   }
@@ -124,6 +131,8 @@ export class ConversionManager extends EventEmitter {
     }
     await new Promise<void>(resolve => {
       let settled = false
+      let terminating = false
+      let fallbackTimer: ReturnType<typeof setTimeout>
       const finish = () => {
         if (settled) return
         settled = true
@@ -135,13 +144,17 @@ export class ConversionManager extends EventEmitter {
         resolve()
       }
       const forceTerminate = () => {
+        if (settled || terminating) return
+        terminating = true
+        clearTimeout(fallbackTimer)
         void worker.terminate().catch(() => 0).finally(finish)
       }
-      let fallbackTimer = setTimeout(forceTerminate, this.shutdownTimeoutMs)
+      fallbackTimer = setTimeout(forceTerminate, this.shutdownTimeoutMs)
       fallbackTimer.unref?.()
       const onExit = () => finish()
       const onError = () => forceTerminate()
       const onMessage = (reply: WorkerReply) => {
+        if (settled || terminating) return
         if ('closed' in reply && reply.closed) {
           // ExifTool drained cleanly; allow brief natural exit before forcing terminate.
           clearTimeout(fallbackTimer)
@@ -161,6 +174,9 @@ export class ConversionManager extends EventEmitter {
   }
 
   private run(worker: ConversionWorker, photo: Photo, settings: Settings): Promise<ConvertResult> {
+    if (this.exitedWorkers.has(worker) || this.crashedWorkers.has(worker)) {
+      return Promise.reject(new Error('The photo worker stopped before starting this photo. Retry this photo.'))
+    }
     return new Promise((resolve, reject) => {
       const cleanup = () => { clearTimeout(timeout); worker.off('message', message); worker.off('error', error); worker.off('exit', exit) }
       const error = (e: Error) => { this.crashedWorkers.add(worker); cleanup(); reject(e) }
@@ -222,6 +238,9 @@ export class ConversionManager extends EventEmitter {
         const photo = photos[cursor++]
         photo.status = 'converting'; photo.error = undefined; photo.warning = undefined; this.publish()
         try {
+          if (worker && (this.exitedWorkers.has(worker) || this.crashedWorkers.has(worker))) {
+            await flushWorker()
+          }
           if (!worker) {
             worker = this.spawnWorker()
             processedInWorker = 0
