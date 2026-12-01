@@ -35,7 +35,13 @@ export interface ConvertResult {
   copiedUnchanged?: boolean; keepOriginal?: boolean
 }
 export interface WorkerJob { photo: Photo; settings: Settings }
-export type WorkerReply = { stage: string; scratch?: string } | { result: ConvertResult } | { error: string }
+export interface WorkerShutdownRequest { type: 'shutdown' }
+export type WorkerRequest = WorkerJob | WorkerShutdownRequest
+export type WorkerReply =
+  | { stage: string; scratch?: string }
+  | { result: ConvertResult }
+  | { error: string }
+  | { closed: true }
 export interface QuickProgressState {
   phase: 'waiting' | 'scanning' | 'converting' | 'stopping' | 'complete'
   photos: Photo[]; startedAt: number; finishedAt: number; pending: boolean
