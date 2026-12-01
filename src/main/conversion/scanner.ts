@@ -18,10 +18,12 @@ export function detectOtherFormat(header: Buffer): InputDiagnostic['detectedForm
   return 'Unknown'
 }
 
-const brands = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis'])
+const brands = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'mif2', 'msf1', 'heim', 'heis', 'hevm', 'hevs'])
 export function isHeicHeader(buffer: Buffer): boolean {
   if (buffer.length < 16 || buffer.toString('ascii', 4, 8) !== 'ftyp') return false
-  const length = Math.min(buffer.readUInt32BE(0), buffer.length)
+  const boxSize = buffer.readUInt32BE(0)
+  const length = boxSize === 0 ? buffer.length : Math.min(boxSize, buffer.length)
+  if (length < 16) return false
   if (brands.has(buffer.toString('ascii', 8, 12))) return true
   for (let i = 16; i + 4 <= length; i += 4) if (brands.has(buffer.toString('ascii', i, i + 4))) return true
   return false

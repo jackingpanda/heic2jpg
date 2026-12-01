@@ -1,22 +1,139 @@
-import { readFile, stat, mkdir, mkdtemp, rm, link, rename, utimes, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, stat, mkdir, mkdtemp, rm, link, rename, utimes, copyFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, parse } from 'node:path'
 import sharp from 'sharp'
-import decode from 'heic-decode'
 import type { WorkerJob, ConvertResult } from '../../shared/types'
 import { inspectPhoto } from './scanner'
-import { transferMetadata, readOrientation } from './metadata'
+import { decodePrimaryHeif } from './heif-decoder'
+import { transferMetadata, readImageTraits, type ImageTraits } from './metadata'
 
 sharp.cache(false)
 sharp.concurrency(1)
+
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const RENAME_FALLBACK_CODES = new Set(['EISDIR', 'EXDEV', 'EPERM', 'EBUSY', 'EACCES'])
+const RENAME_MAX_RETRIES = 3
+const RENAME_RETRY_DELAY_MS = 150
+const P3_ICC_CACHE_PATH = join(tmpdir(), 'heic2jpg-display-p3.icc')
+let p3IccPromise: Promise<string | undefined> | undefined
+
 export function outputName(input: string, prefix: string, suffix: string): string {
   return `${prefix}${parse(input).name}${suffix}.jpg`
 }
+
 async function exists(file: string): Promise<boolean> {
   try { await stat(file); return true } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
 }
+
+/**
+ * Returns true when image traits indicate nclx Display P3 primaries without an embedded ICC profile.
+ */
+export function isDisplayP3Nclx(
+  traits: Pick<ImageTraits, 'colorRepresentation' | 'colorPrimaries' | 'hasIccProfile'>
+): boolean {
+  if (traits.hasIccProfile) return false
+  const primaries = traits.colorPrimaries.trim()
+  if (primaries) {
+    return /^(?:12)$/.test(primaries) || /\b(?:Display\s*P3|P3|SMPTE\s*EG\s*432-1)\b/i.test(primaries)
+  }
+  const nclxMatch = traits.colorRepresentation.trim().match(/\bncl[cx]\s+(\d+)/i)
+  if (nclxMatch) return nclxMatch[1] === '12'
+  return /\b(?:Display\s*P3|P3|SMPTE\s*EG\s*432-1)\b/i.test(traits.colorRepresentation)
+}
+
+/**
+ * Returns true when image traits indicate 10-bit HDR transfer characteristics (PQ / HLG).
+ */
+export function isHdrTransfer(
+  traits: Pick<ImageTraits, 'colorRepresentation' | 'transferCharacteristics'>
+): boolean {
+  const transfer = traits.transferCharacteristics.trim()
+  if (transfer) {
+    return /^(?:16|18)$/.test(transfer) || /\b(?:PQ|HLG|2084|ARIB\s*STD-B67)\b/i.test(transfer)
+  }
+  const nclxMatch = traits.colorRepresentation.trim().match(/\bncl[cx]\s+\d+\s+(\d+)/i)
+  if (nclxMatch) return nclxMatch[1] === '16' || nclxMatch[1] === '18'
+  return /\b(?:PQ|HLG|2084|ARIB\s*STD-B67)\b/i.test(traits.colorRepresentation)
+}
+
+async function createP3IccFile(): Promise<string | undefined> {
+  const sample = await sharp({
+    create: { width: 1, height: 1, channels: 3, background: '#000' },
+  }).withIccProfile('p3').jpeg().toBuffer()
+  const icc = (await sharp(sample).metadata()).icc
+  if (!icc?.length) return undefined
+
+  try {
+    const existing = await readFile(P3_ICC_CACHE_PATH)
+    if (existing.equals(icc)) return P3_ICC_CACHE_PATH
+  } catch {}
+
+  const staging = join(tmpdir(), `heic2jpg-display-p3-${process.pid}-${randomUUID()}.icc.tmp`)
+  try {
+    await writeFile(staging, icc, { flag: 'wx' })
+    try {
+      await rename(staging, P3_ICC_CACHE_PATH)
+      return P3_ICC_CACHE_PATH
+    } catch {
+      try {
+        const existing = await readFile(P3_ICC_CACHE_PATH)
+        if (existing.equals(icc)) {
+          await rm(staging, { force: true }).catch(() => {})
+          return P3_ICC_CACHE_PATH
+        }
+      } catch {}
+      // Keep staging file if another process locked the shared cache path during replacement.
+      return staging
+    }
+  } catch {
+    await rm(staging, { force: true }).catch(() => {})
+    return undefined
+  }
+}
+
+async function getP3IccPath(): Promise<string | undefined> {
+  if (!p3IccPromise) {
+    p3IccPromise = createP3IccFile().catch(() => {
+      p3IccPromise = undefined
+      return undefined
+    })
+  }
+  const cached = await p3IccPromise
+  if (cached && await exists(cached)) return cached
+  p3IccPromise = createP3IccFile().catch(() => {
+    p3IccPromise = undefined
+    return undefined
+  })
+  return p3IccPromise
+}
+
+async function overwriteDestination(temp: string, destination: string): Promise<void> {
+  for (let attempt = 0; attempt <= RENAME_MAX_RETRIES; attempt++) {
+    try {
+      await rename(temp, destination)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code || ''
+      if (RENAME_RETRY_CODES.has(code) && attempt < RENAME_MAX_RETRIES) {
+        await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_DELAY_MS))
+        continue
+      }
+      if (RENAME_FALLBACK_CODES.has(code)) {
+        await copyFile(temp, destination)
+        return
+      }
+      throw error
+    }
+  }
+}
+
 export async function commitOutput(temp: string, destination: string, conflict: WorkerJob['settings']['conflict']): Promise<string | null> {
-  if (conflict === 'overwrite') { await rename(temp, destination); return destination }
+  if (conflict === 'overwrite') {
+    await overwriteDestination(temp, destination)
+    return destination
+  }
   const { name, ext, dir } = parse(destination)
   for (let i = 0; i < 10000; i++) {
     const target = i ? join(dir, `${name} (${i})${ext}`) : destination
@@ -39,6 +156,7 @@ export async function commitOutput(temp: string, destination: string, conflict: 
   }
   throw new Error('Too many files with the same name. Choose another output folder.')
 }
+
 export async function convertPhoto(job: WorkerJob, stage: (text: string, scratch?: string) => void = () => {}): Promise<ConvertResult> {
   const { photo, settings } = job
   const inspected = await inspectPhoto(photo.path)
@@ -70,25 +188,24 @@ export async function convertPhoto(job: WorkerJob, stage: (text: string, scratch
         : { status: 'skipped', outputPath: destination, keepOriginal: true }
     }
     stage('Reading orientation')
-    let orientation = { orientation: 1, rotation: 0 }
-    let orientationWarning: string | undefined
-    try { orientation = await readOrientation(photo.path) }
-    catch { orientationWarning = 'JPEG saved, but photo orientation could not be verified. Original kept.' }
+    let traits: ImageTraits = {
+      orientation: 1,
+      rotation: 0,
+      colorRepresentation: '',
+      colorPrimaries: '',
+      transferCharacteristics: '',
+      hasIccProfile: false,
+    }
+    let traitWarning: string | undefined
+    try { traits = await readImageTraits(photo.path) }
+    catch { traitWarning = 'JPEG saved, but photo orientation could not be verified. Original kept.' }
     stage('Decoding photo')
-    // Inspect dimensions before allocating RGBA pixels, and always dispose decoder handles.
-    const images = await decode.all({ buffer: await readFile(photo.path) })
-    let decoded: { width: number; height: number; data: Uint8ClampedArray }
-    try {
-      if (!images.length) throw new Error('No still photo was found in this file.')
-      if (images[0].width * images[0].height > 100_000_000) throw new Error('This photo exceeds the 100 megapixel safety limit.')
-      decoded = await images[0].decode()
-    } finally { images.dispose() }
-    const { width, height, data } = decoded
+    const { width, height, data, isHdrTransfer: decodedHdr } = await decodePrimaryHeif(await readFile(photo.path))
     stage('Creating JPEG')
     let pipeline = sharp(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { raw: { width, height, channels: 4 } }).flatten({ background: '#ffffff' })
     // libheif applies HEIF container rotation. Apply EXIF-only orientations only
     // when there is no container rotation, avoiding the common double rotation.
-    const exif = orientation.rotation % 360 === 0 ? orientation.orientation : 1
+    const exif = traits.rotation % 360 === 0 ? traits.orientation : 1
     if (exif === 2 || exif === 7) pipeline = pipeline.flop()
     if (exif === 4 || exif === 5) pipeline = pipeline.flip()
     if (exif === 3) pipeline = pipeline.rotate(180)
@@ -97,11 +214,24 @@ export async function convertPhoto(job: WorkerJob, stage: (text: string, scratch
     const outputWidth = [5, 6, 7, 8].includes(exif) ? height : width
     const outputHeight = [5, 6, 7, 8].includes(exif) ? width : height
     await pipeline.jpeg({ quality: settings.quality, chromaSubsampling: '4:4:4' }).toFile(temp)
-    let warning: string | undefined = orientationWarning
+
+    const warnings: string[] = []
+    if (decodedHdr || isHdrTransfer(traits)) {
+      warnings.push('HDR HEIC converted to standard dynamic range (SDR) JPEG.')
+    }
     if (settings.preserveMetadata) {
       stage('Keeping metadata')
-      warning = (await transferMetadata(photo.path, temp, outputWidth, outputHeight)) || warning
+      const fallbackP3IccPath = isDisplayP3Nclx(traits) ? await getP3IccPath() : undefined
+      const stripThumbnail = exif !== 1 || traits.rotation % 360 !== 0
+      const metaWarning = await transferMetadata(photo.path, temp, outputWidth, outputHeight, {
+        stripThumbnail,
+        fallbackP3IccPath,
+      })
+      if (metaWarning) warnings.push(metaWarning)
     }
+    if (traitWarning) warnings.push(traitWarning)
+    const warning = warnings.length ? warnings.join(' ') : undefined
+
     const output = await sharp(temp).metadata()
     if (output.format !== 'jpeg' || output.width !== outputWidth || output.height !== outputHeight) throw new Error('The output photo could not be verified. Original kept.')
     // Decode once to verify the complete JPEG, rather than trusting just its header.

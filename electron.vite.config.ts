@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin({ include: ['libheif-js'] })],
     build: { rollupOptions: { input: { index: resolve('src/main/index.ts'), worker: resolve('src/main/conversion/worker.ts') }, output: { entryFileNames: '[name].js' } } }
   },
   preload: {

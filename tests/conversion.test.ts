@@ -6,8 +6,21 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
+
+const { renameMock, actualRenameRef } = vi.hoisted(() => ({
+  renameMock: vi.fn(),
+  actualRenameRef: {} as { rename?: (...args: any[]) => any },
+}))
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  actualRenameRef.rename = actual.rename
+  renameMock.mockImplementation((...args: any[]) => (actual.rename as any)(...args))
+  return { ...actual, rename: renameMock }
+})
+
 import { inspectPhoto, scanPhotos, isHeicHeader } from '../src/main/conversion/scanner'
-import { convertPhoto, commitOutput } from '../src/main/conversion/converter'
+import { convertPhoto, commitOutput, isDisplayP3Nclx, isHdrTransfer } from '../src/main/conversion/converter'
+import { decodePrimaryHeif } from '../src/main/conversion/heif-decoder'
 import {
   ExifToolSession,
   areTagValuesEquivalent,
@@ -190,6 +203,136 @@ describe('real HEIC conversion', () => {
     await expect(convertPhoto({ photo: corrupt, settings: { ...defaults, preserveMetadata: false } })).rejects.toThrow()
     expect((await readdir(directory)).some(p => p === 'corrupt.jpg' || p.startsWith('.heic2jpg-'))).toBe(false)
   }, 60000)
+  it('recognizes and converts compatible-brand HEIC files with mif2 and heis major brands', async () => {
+    const standaloneMif2 = Buffer.alloc(24)
+    standaloneMif2.writeUInt32BE(24, 0)
+    standaloneMif2.write('ftyp', 4, 'ascii')
+    standaloneMif2.write('mif2', 8, 'ascii')
+    standaloneMif2.write('mif2', 16, 'ascii')
+    expect(isHeicHeader(standaloneMif2)).toBe(true)
+
+    const orig = await readFile(fixture)
+    for (const brand of ['mif2', 'heis'] as const) {
+      const patched = Buffer.from(orig)
+      patched.write(brand, 8, 4, 'ascii')
+      patched.write('heic', 16, 4, 'ascii')
+      const input = join(directory, `brand-${brand}.heic`)
+      await writeFile(input, patched)
+      const parsed = await inspectPhoto(input)
+      const result = await convertPhoto({ photo: parsed, settings: { ...metadataSettings, preserveMetadata: false, prefix: `${brand}_` } })
+      expect(result.status).toBe('done')
+      const info = await sharp(result.outputPath).metadata()
+      expect(info.format).toBe('jpeg')
+      expect(info.width).toBe(1280)
+      expect(info.height).toBe(854)
+    }
+  }, 60000)
+  it('decodes the primary image item rather than blindly taking index 0', async () => {
+    const patched = Buffer.from(await readFile(fixture))
+    // example.heic has top-level images 20004 (bright sky) and 20006 (dark foreground); point pitm to 20006.
+    patched.writeUInt16BE(20006, 85)
+    const input = join(directory, 'primary-second.heic')
+    await writeFile(input, patched)
+    const result = await convertPhoto({ photo: await inspectPhoto(input), settings: { ...metadataSettings, preserveMetadata: false, prefix: 'primary2_' } })
+    expect(result.status).toBe('done')
+    const raw = await sharp(result.outputPath).raw().toBuffer()
+    expect(raw[0]).toBeLessThan(80)
+    expect(raw[2]).toBeLessThan(50)
+  }, 60000)
+  it('attaches Sharp Display P3 ICC profile for nclx Display P3 HEIC without embedded ICC and warns on HDR transfers', async () => {
+    const orig = await readFile(fixture)
+    const buildWithColr = (primaries: number, transfer: number, matrix: number) => {
+      const colr = Buffer.alloc(19)
+      colr.writeUInt32BE(19, 0)
+      colr.write('colr', 4, 4, 'ascii')
+      colr.write('nclx', 8, 4, 'ascii')
+      colr.writeUInt16BE(primaries, 12)
+      colr.writeUInt16BE(transfer, 14)
+      colr.writeUInt16BE(matrix, 16)
+      colr.writeUInt8(0x80, 18)
+      const out = Buffer.concat([orig.subarray(0, 913), colr, orig.subarray(913)])
+      out.writeUInt32BE(orig.readUInt32BE(28) + 19, 28)
+      out.writeUInt32BE(orig.readUInt32BE(355) + 19, 355)
+      out.writeUInt32BE(orig.readUInt32BE(363) + 19, 363)
+      for (let i = 0; i < 4; i++) {
+        const off = 87 + 16 + i * 18 + 4
+        out.writeUInt32BE(out.readUInt32BE(off) + 19, off)
+      }
+      return out
+    }
+
+    const p3Input = join(directory, 'nclx-p3.heic')
+    await writeFile(p3Input, buildWithColr(12, 13, 6))
+    const p3Result = await convertPhoto({ photo: await inspectPhoto(p3Input), settings: { ...metadataSettings, preserveMetadata: true } })
+    expect(p3Result.status).toBe('done')
+    expect(p3Result.warning).toBeUndefined()
+    const expectedP3 = (await sharp(await sharp({ create: { width: 1, height: 1, channels: 3, background: '#000' } }).withIccProfile('p3').jpeg().toBuffer()).metadata()).icc!
+    const actualMeta = await sharp(p3Result.outputPath).metadata()
+    expect(actualMeta.icc).toBeDefined()
+    expect(actualMeta.icc!.length).toBe(expectedP3.length)
+    expect(actualMeta.icc).toEqual(expectedP3)
+
+    const pqInput = join(directory, 'nclx-pq.heic')
+    await writeFile(pqInput, buildWithColr(9, 16, 9))
+    const pqHashBefore = hash(await readFile(pqInput))
+    const pqResult = await convertPhoto({ photo: await inspectPhoto(pqInput), settings: { ...metadataSettings, preserveMetadata: true } })
+    expect(pqResult.status).toBe('done')
+    expect(pqResult.warning).toBe('HDR HEIC converted to standard dynamic range (SDR) JPEG.')
+    expect(hash(await readFile(pqInput))).toBe(pqHashBefore)
+
+    const hlgInput = join(directory, 'nclx-hlg.heic')
+    await writeFile(hlgInput, buildWithColr(9, 18, 9))
+    const hlgResult = await convertPhoto({ photo: await inspectPhoto(hlgInput), settings: { ...metadataSettings, preserveMetadata: true } })
+    expect(hlgResult.status).toBe('done')
+    expect(hlgResult.warning).toBe('HDR HEIC converted to standard dynamic range (SDR) JPEG.')
+  }, 60000)
+  it('enforces maxPixels and empty-buffer guards in decodePrimaryHeif and classifies Display P3 / HDR traits', async () => {
+    await expect(decodePrimaryHeif(Buffer.alloc(0))).rejects.toThrow('empty')
+    const bytes = await readFile(fixture)
+    await expect(decodePrimaryHeif(bytes, 1000)).rejects.toThrow('1000 pixel safety limit')
+
+    const decoded = await decodePrimaryHeif(bytes)
+    expect(decoded.width).toBe(1280)
+    expect(decoded.height).toBe(854)
+    expect(decoded.data.length).toBe(1280 * 854 * 4)
+
+    expect(isDisplayP3Nclx({ colorPrimaries: '12', colorRepresentation: '', hasIccProfile: false })).toBe(true)
+    expect(isDisplayP3Nclx({ colorPrimaries: 'Display P3', colorRepresentation: '', hasIccProfile: false })).toBe(true)
+    expect(isDisplayP3Nclx({ colorPrimaries: 'SMPTE EG 432-1', colorRepresentation: '', hasIccProfile: false })).toBe(true)
+    expect(isDisplayP3Nclx({ colorPrimaries: '', colorRepresentation: 'nclx 12 13 6', hasIccProfile: false })).toBe(true)
+    expect(isDisplayP3Nclx({ colorPrimaries: '', colorRepresentation: 'nclx 1 12 1', hasIccProfile: false })).toBe(false)
+    expect(isDisplayP3Nclx({ colorPrimaries: '12', colorRepresentation: 'nclx 12 13 6', hasIccProfile: true })).toBe(false)
+
+    expect(isHdrTransfer({ transferCharacteristics: '16', colorRepresentation: '' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: '18', colorRepresentation: '' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: 'SMPTE ST 2084, ITU BT.2100 PQ', colorRepresentation: '' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: 'BT.2100 HLG, ARIB STD-B67', colorRepresentation: '' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: '', colorRepresentation: 'nclx 9 16 9' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: '', colorRepresentation: 'nclx 9 18 9' })).toBe(true)
+    expect(isHdrTransfer({ transferCharacteristics: '13', colorRepresentation: 'nclx 12 13 6' })).toBe(false)
+  }, 60000)
+  it('succeeds in overwrite commitOutput when rename fails transiently with EPERM, EBUSY, or EISDIR', async () => {
+    const src = join(directory, 'overwrite-transient.jpg')
+    const dst = join(directory, 'overwrite-target.jpg')
+    await writeFile(src, 'new-bytes')
+    await writeFile(dst, 'old-bytes')
+    try {
+      renameMock
+        .mockRejectedValueOnce(Object.assign(new Error('Permission lock'), { code: 'EPERM' }))
+        .mockRejectedValueOnce(Object.assign(new Error('Resource busy'), { code: 'EBUSY' }))
+      expect(await commitOutput(src, dst, 'overwrite')).toBe(dst)
+      expect(await readFile(dst, 'utf8')).toBe('new-bytes')
+
+      const src2 = join(directory, 'overwrite-eisdir.jpg')
+      await writeFile(src2, 'cloud-bytes')
+      renameMock.mockRejectedValueOnce(Object.assign(new Error('Virtual drive EISDIR'), { code: 'EISDIR' }))
+      expect(await commitOutput(src2, dst, 'overwrite')).toBe(dst)
+      expect(await readFile(dst, 'utf8')).toBe('cloud-bytes')
+    } finally {
+      renameMock.mockReset()
+      renameMock.mockImplementation((...args: any[]) => actualRenameRef.rename!(...args))
+    }
+  })
 })
 
 describe('persistent ExifTool and metadata accuracy', () => {
