@@ -32,7 +32,7 @@ import {
 } from '../src/main/conversion/metadata'
 import { validateSettings } from '../src/shared/validation'
 import { defaults, type Settings, type Photo } from '../src/shared/types'
-import { parsePaths } from '../src/main/context-menu'
+import { parsePaths, resolveCliPaths } from '../src/main/context-menu'
 
 const root = resolve('.test-output')
 const fixture = resolve('tests/fixtures/example.heic')
@@ -168,6 +168,32 @@ describe('input and settings validation', () => {
     expect(parsePaths(['app.exe', '--convert-folder-of', 'sub\\IMG_1.heic'], 'D:\\Photos')).toEqual(['D:\\Photos\\sub'])
     expect(parsePaths(['app.exe', '--convert', 'relative.heic'], { cwd: 'D:\\Photos' })).toEqual(['D:\\Photos\\relative.heic'])
     expect(parsePaths(['app.exe', '--convert-folder-of', 'sub\\IMG_1.heic'], { cwd: 'D:\\Photos' })).toEqual(['D:\\Photos\\sub'])
+  })
+  it('expands --convert-list batch files with >100 paths and safely deletes only matching temp batch files', async () => {
+    const tempScope = await mkdtemp(join(directory, 'batch-tmp-'))
+    const batchFile = join(tempScope, 'heic2jpg-batch-8d7e4a62-5f3c-4b9e-9a1d-3c8f7e2b6104.txt')
+    const lines = Array.from({ length: 280 }, (_, idx) => `D:\\2026-11 NOVEMBER\\IMG_${1000 + idx}.HEIC`)
+    await writeFile(batchFile, `\uFEFF${lines.join('\r\n')}\r\nrelative.heic\r\n`, 'utf8')
+
+    const resolved = resolveCliPaths(['app.exe', '--convert-list', batchFile], { cwd: 'D:\\Photos', tempDir: tempScope })
+    expect(resolved).toHaveLength(281)
+    expect(resolved[0]).toBe('D:\\2026-11 NOVEMBER\\IMG_1000.HEIC')
+    expect(resolved[279]).toBe('D:\\2026-11 NOVEMBER\\IMG_1279.HEIC')
+    expect(resolved[280]).toBe('D:\\Photos\\relative.heic')
+    await expect(stat(batchFile)).rejects.toThrow()
+
+    const userBatchFile = join(directory, 'heic2jpg-batch-8d7e4a62-5f3c-4b9e-9a1d-3c8f7e2b6104.txt')
+    await writeFile(userBatchFile, 'D:\\Photos\\one.heic\n', 'utf8')
+    expect(resolveCliPaths(['app.exe', '--convert-list', userBatchFile], { tempDir: tempScope })).toEqual(['D:\\Photos\\one.heic'])
+    await expect(stat(userBatchFile)).resolves.toBeDefined()
+
+    const customNameTempFile = join(tempScope, 'custom-user-list.txt')
+    await writeFile(customNameTempFile, 'D:\\Photos\\two.heic\n', 'utf8')
+    expect(resolveCliPaths(['app.exe', '--convert-list', customNameTempFile], { tempDir: tempScope })).toEqual(['D:\\Photos\\two.heic'])
+    await expect(stat(customNameTempFile)).resolves.toBeDefined()
+
+    expect(resolveCliPaths(['app.exe', '--convert-list', tempScope], { tempDir: tempScope })).toEqual([])
+    expect(resolveCliPaths(['app.exe', '--convert-list', join(tempScope, 'missing.txt')], { tempDir: tempScope })).toEqual([])
   })
 })
 

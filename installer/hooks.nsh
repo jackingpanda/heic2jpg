@@ -24,11 +24,14 @@
   Pop $0
 !macroend
 
+!define HEIC2JPG_DROP_TARGET_CLSID "{8D7E4A62-5F3C-4B9E-9A1D-3C8F7E2B6104}"
+
 !macro HEIC2JPGQuickVerb key title arguments
   WriteRegStr HKCU "${key}" "" "${title}"
   WriteRegStr HKCU "${key}" "Icon" '"$INSTDIR\HEIC2JPG.exe",0'
   WriteRegStr HKCU "${key}" "MultiSelectModel" "Player"
   WriteRegStr HKCU "${key}\command" "" '"$INSTDIR\HEIC2JPG.exe" ${arguments}'
+  WriteRegStr HKCU "${key}\DropTarget" "Clsid" "${HEIC2JPG_DROP_TARGET_CLSID}"
 !macroend
 
 !macro HEIC2JPGFolderVerb key title arguments
@@ -52,6 +55,8 @@
     !insertmacro HEIC2JPGFolderVerb "Software\Classes\Directory\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%V"'
     !insertmacro HEIC2JPGFolderVerb "Software\Classes\Directory\Background\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%V"'
     !insertmacro HEIC2JPGFolderVerb "Software\Classes\Folder\shell\HEIC2JPG" "Convert all HEIC in this folder" '--convert-folder "%1"'
+    WriteRegStr HKCU "Software\Classes\CLSID\${HEIC2JPG_DROP_TARGET_CLSID}" "" "HEIC2JPG DropTarget"
+    WriteRegStr HKCU "Software\Classes\CLSID\${HEIC2JPG_DROP_TARGET_CLSID}\LocalServer32" "" '"$INSTDIR\resources\HEIC2JPG-Shell.exe"'
   ${Else}
     DetailPrint "Preserving disabled Windows Explorer integration preference..."
     !insertmacro MUI_HEADER_TEXT "Configuring Explorer integration" "Preserving your right-click preferences and finalizing installation."
@@ -69,6 +74,7 @@
   DeleteRegKey HKCU "Software\Classes\Directory\shell\HEIC2JPG"
   DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\HEIC2JPG"
   DeleteRegKey HKCU "Software\Classes\Folder\shell\HEIC2JPG"
+  DeleteRegKey HKCU "Software\Classes\CLSID\${HEIC2JPG_DROP_TARGET_CLSID}"
   DeleteRegKey HKCU "Software\HEIC2JPG"
   ${EndIf}
 !macroend

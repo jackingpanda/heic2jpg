@@ -6,6 +6,7 @@ build/
 release/
 installer/generated/
 resources/legal/
+resources/HEIC2JPG-Shell.exe
 
 # Private planning and maintenance notes; only the user guide is public
 docs/*.md

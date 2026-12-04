@@ -14,7 +14,7 @@ import { UpdateService } from './update-service'
 import { validateReport, formatReport, reportDestination } from './support'
 import { ConversionManager } from './manager'
 import { loadSettings, resolveSettingsUpdate, storeSettings } from './settings'
-import { parsePaths, contextMenuRegistered, setContextMenu } from './context-menu'
+import { resolveCliPaths, contextMenuRegistered, setContextMenu } from './context-menu'
 import { CliSessionCoordinator } from './cli-session'
 
 // Keep development and QA data in the workspace; packaged builds use normal app data.
@@ -39,7 +39,7 @@ function parseCliArgs(argv: string[], cwd?: string, stripEntry = false): string[
     let skipped = false
     input = argv.filter((arg, index) => {
       if (index === 0 || skipped) return true
-      if (arg === '--convert' || arg === '--convert-folder' || arg === '--convert-folder-of') {
+      if (arg === '--convert' || arg === '--convert-folder' || arg === '--convert-folder-of' || arg === '--convert-list') {
         skipped = true
         return true
       }
@@ -48,7 +48,7 @@ function parseCliArgs(argv: string[], cwd?: string, stripEntry = false): string[
       return false
     })
   }
-  return parsePaths(input, { cwd, ignorePath })
+  return resolveCliPaths(input, { cwd, ignorePath })
 }
 
 const cliSession = new CliSessionCoordinator({

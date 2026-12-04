@@ -8,9 +8,18 @@ vi.mock('node:child_process', () => ({
   },
 }))
 
-import { contextMenuRegistered, expectedRegistryEntries, setContextMenu } from '../src/main/context-menu'
+import {
+  contextMenuRegistered,
+  defaultShellExecutable,
+  dropTargetClsid,
+  dropTargetClsidKey,
+  dropTargetLocalServerKey,
+  expectedRegistryEntries,
+  setContextMenu,
+} from '../src/main/context-menu'
 
 const exePath = 'C:\\Users\\Alice\\AppData\\Local\\Programs\\HEIC2JPG\\HEIC2JPG.exe'
+const shellExePath = defaultShellExecutable(exePath)
 const expectedKeys = [
   'HKCU\\Software\\Classes\\SystemFileAssociations\\.heic\\shell\\HEIC2JPG',
   'HKCU\\Software\\Classes\\SystemFileAssociations\\.heic\\shell\\HEIC2JPG.Folder',
@@ -27,7 +36,7 @@ const fileVerbKeys = new Set([
 
 type FakeRegistry = Map<string, Map<string, { type: string; value: string }>>
 
-function buildCompleteRegistry(executable = exePath): FakeRegistry {
+function buildCompleteRegistry(executable = exePath, shellExecutable = defaultShellExecutable(executable)): FakeRegistry {
   const reg: FakeRegistry = new Map()
   const entries = [
     { key: expectedKeys[0], command: `"${executable}" --convert "%1"`, multiSelect: true },
@@ -43,7 +52,12 @@ function buildCompleteRegistry(executable = exePath): FakeRegistry {
     if (entry.multiSelect) values.set('MultiSelectModel', { type: 'REG_SZ', value: 'Player' })
     reg.set(entry.key, values)
     reg.set(`${entry.key}\\command`, new Map([['', { type: 'REG_SZ', value: entry.command }]]))
+    if (entry.multiSelect) {
+      reg.set(`${entry.key}\\DropTarget`, new Map([['Clsid', { type: 'REG_SZ', value: dropTargetClsid }]]))
+    }
   }
+  reg.set(dropTargetClsidKey, new Map([['', { type: 'REG_SZ', value: 'HEIC2JPG DropTarget' }]]))
+  reg.set(dropTargetLocalServerKey, new Map([['', { type: 'REG_SZ', value: `"${shellExecutable}"` }]]))
   return reg
 }
 
@@ -116,9 +130,13 @@ describe('expectedRegistryEntries', () => {
       if (fileVerbKeys.has(entry.key)) {
         expect(entry.multiSelect).toBe(true)
         expect(entry.multiSelectModel).toBe('Player')
+        expect(entry.dropTargetKey).toBe(`${entry.key}\\DropTarget`)
+        expect(entry.dropTargetClsid).toBe(dropTargetClsid)
       } else {
         expect(entry.multiSelect).toBe(false)
         expect(entry.multiSelectModel).toBeUndefined()
+        expect(entry.dropTargetKey).toBeUndefined()
+        expect(entry.dropTargetClsid).toBeUndefined()
       }
       expect(entry.key).not.toContain('86ca1aa0-34aa-4e8b-a509-50c905bae2a2')
       expect(entry.key).not.toContain('MultipleInvokePromptMinimum')
@@ -180,10 +198,30 @@ describe('contextMenuRegistered', () => {
     const registered = await contextMenuRegistered(exePath, runner)
     expect(registered).toBe(false)
   })
+
+  it('returns false when a file verb DropTarget Clsid or LocalServer32 is missing or stale', async () => {
+    const missingDropTarget = buildCompleteRegistry(exePath)
+    missingDropTarget.delete(`${expectedKeys[0]}\\DropTarget`)
+    expect(await contextMenuRegistered(exePath, createFakeRegRunner(missingDropTarget).runner)).toBe(false)
+
+    const wrongClsid = buildCompleteRegistry(exePath)
+    wrongClsid.set(`${expectedKeys[2]}\\DropTarget`, new Map([['Clsid', { type: 'REG_SZ', value: '{00000000-0000-0000-0000-000000000000}' }]]))
+    expect(await contextMenuRegistered(exePath, createFakeRegRunner(wrongClsid).runner)).toBe(false)
+
+    const missingServer = buildCompleteRegistry(exePath)
+    missingServer.delete(dropTargetLocalServerKey)
+    expect(await contextMenuRegistered(exePath, createFakeRegRunner(missingServer).runner)).toBe(false)
+
+    const staleServer = buildCompleteRegistry(exePath, 'C:\\Old\\resources\\HEIC2JPG-Shell.exe')
+    expect(await contextMenuRegistered(exePath, createFakeRegRunner(staleServer).runner)).toBe(false)
+
+    const prefixServer = buildCompleteRegistry(exePath, `${shellExePath}.bak`)
+    expect(await contextMenuRegistered(exePath, createFakeRegRunner(prefixServer).runner)).toBe(false)
+  })
 })
 
 describe('setContextMenu', () => {
-  it('registers all 7 verbs, clears ContextMenuDisabled, and never touches Windows 11 classic-menu overrides', async () => {
+  it('registers all 7 verbs plus DropTarget and LocalServer32, clears ContextMenuDisabled, and never touches Windows 11 classic-menu overrides', async () => {
     const store: FakeRegistry = new Map([
       ['HKCU\\Software\\HEIC2JPG', new Map([['ContextMenuDisabled', { type: 'REG_DWORD', value: '1' }]])],
       ['HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32', new Map([['', { type: 'REG_SZ', value: '' }]])],
@@ -192,13 +230,14 @@ describe('setContextMenu', () => {
     const enabled = await setContextMenu(true, exePath, runner)
     expect(enabled).toBe(true)
     expect(store.get('HKCU\\Software\\HEIC2JPG')?.has('ContextMenuDisabled')).toBe(false)
+    expect(store.get(dropTargetLocalServerKey)?.get('')?.value).toBe(`"${shellExePath}"`)
     expect(await contextMenuRegistered(exePath, runner)).toBe(true)
     const flatArgs = calls.flat().join(' ')
     expect(flatArgs).not.toContain('86ca1aa0-34aa-4e8b-a509-50c905bae2a2')
     expect(flatArgs).not.toContain('MultipleInvokePromptMinimum')
   })
 
-  it('removes all 7 verbs, records ContextMenuDisabled=1, and preserves any pre-existing win11 classic key', async () => {
+  it('removes all 7 verbs and DropTarget CLSID, records ContextMenuDisabled=1, and preserves any pre-existing win11 classic key', async () => {
     const store = buildCompleteRegistry(exePath)
     const classicKey = 'HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32'
     store.set(classicKey, new Map([['', { type: 'REG_SZ', value: '' }]]))
@@ -206,6 +245,7 @@ describe('setContextMenu', () => {
     const enabled = await setContextMenu(false, exePath, runner)
     expect(enabled).toBe(false)
     for (const key of expectedKeys) expect(store.has(key)).toBe(false)
+    expect(store.has(dropTargetClsidKey)).toBe(false)
     expect(store.get('HKCU\\Software\\HEIC2JPG')?.get('ContextMenuDisabled')).toEqual({ type: 'REG_DWORD', value: '1' })
     expect(store.has(classicKey)).toBe(true)
     expect(calls.flat().join(' ')).not.toContain('86ca1aa0-34aa-4e8b-a509-50c905bae2a2')
@@ -220,10 +260,13 @@ describe('installer/hooks.nsh', () => {
     expect(hooks).not.toContain('MultipleInvokePromptMinimum')
   })
 
-  it('registers by default on fresh install and skips only when ContextMenuDisabled == 1 or v1.x opted out', () => {
+  it('registers by default on fresh install, wires DropTarget + LocalServer32, and preserves opt-out', () => {
     expect(hooks).toContain('ContextMenuDisabled')
     expect(hooks).toContain('$INSTDIR\\HEIC2JPG.exe')
+    expect(hooks).toContain('$INSTDIR\\resources\\HEIC2JPG-Shell.exe')
+    expect(hooks).toContain(dropTargetClsid)
     expect(hooks).not.toContain('ReadRegDWORD $0 HKCU "Software\\HEIC2JPG" "RestoreContextMenu"')
     expect(hooks).toContain('DeleteRegKey HKCU "Software\\HEIC2JPG"')
+    expect(hooks).toContain('DeleteRegKey HKCU "Software\\Classes\\CLSID\\${HEIC2JPG_DROP_TARGET_CLSID}"')
   })
 })

@@ -18,11 +18,12 @@
     "test:ui": "node scripts/run-smoke.cjs",
     "test:progress": "node scripts/run-progress-smoke.cjs",
     "package": "npm run build && npm run prepare:installer && electron-builder --win nsis --publish never",
-    "package:dir": "npm run build && npm run assets && npm run legal:prepare && electron-builder --win --dir --publish never",
+    "package:dir": "npm run build && npm run assets && npm run legal:prepare && npm run shell:prepare && electron-builder --win --dir --publish never",
     "assets": "node scripts/prepare-assets.cjs",
+    "shell:prepare": "node scripts/prepare-shell.cjs",
     "release:notes": "node scripts/release-notes.cjs",
     "release:check": "node scripts/release-notes.cjs --check",
-    "prepare:installer": "npm run assets && npm run legal:prepare && node scripts/prepare-installer.cjs",
+    "prepare:installer": "npm run assets && npm run legal:prepare && npm run shell:prepare && node scripts/prepare-installer.cjs",
     "release:publish": "npm run build && npm run prepare:installer && electron-builder --win nsis --publish never && node scripts/publish-release.cjs",
     "legal:prepare": "node scripts/prepare-legal.cjs",
     "docs:capture": "node scripts/run-capture-docs.cjs",
@@ -60,6 +61,7 @@
     "files": [
       "out/**/*",
       "resources/**/*",
+      "!resources/HEIC2JPG-Shell.exe",
       "package.json",
       "LICENSE",
       "README.md",
@@ -67,6 +69,12 @@
       "legal/**/*",
       "PRIVACY.md",
       "THIRD_PARTY_SOURCES.md"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/HEIC2JPG-Shell.exe",
+        "to": "HEIC2JPG-Shell.exe"
+      }
     ],
     "asarUnpack": [
       "node_modules/sharp/**/*",
