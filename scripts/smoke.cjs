@@ -48,7 +48,11 @@ async function main() {
   const complete = await evaluate('window.desktop.snapshot()');
   assert.equal(complete.photos[0].status, 'done', complete.photos[0].error);
   assert.equal(complete.photos[0].warning, undefined);
+  await until(() => evaluate('Boolean(document.querySelector(".summary-dialog")?.open)'), 'summary popup');
+  assert.ok(await evaluate('document.querySelector(".summary-dialog")?.textContent.includes("Open folder output")'), 'Summary dialog should expose Open folder output');
   await screenshot('03-complete');
+  await evaluate('[...document.querySelectorAll(".summary-dialog button")].find(b => b.textContent === "Close").click()');
+  await until(() => evaluate('!document.querySelector(".summary-dialog")?.open'), 'summary popup closes');
   await evaluate('document.querySelector(".advanced-button").click()');
   await until(() => evaluate('document.querySelector("dialog").open'), 'settings dialog');
   await screenshot('04-settings');

@@ -4,9 +4,105 @@ export const statusLabels: Record<Status, string> = {
   queued: 'Ready',
   converting: 'Converting',
   done: 'Saved',
-  error: 'Needs attention',
+  error: 'Failed',
   skipped: 'Skipped',
   cancelled: 'Stopped',
+}
+
+export interface BatchBreakdownItem {
+  kind: 'warning' | 'error'
+  label: string
+  detail: string
+  count: number
+}
+
+export interface BatchSummary {
+  total: number
+  saved: number
+  skipped: number
+  stopped: number
+  errors: number
+  warnings: number
+  inputBytes: number
+  outputBytes: number
+  elapsedMs: number
+  outcome: 'success' | 'notes' | 'stopped' | 'errors'
+  headline: string
+  breakdown: BatchBreakdownItem[]
+}
+
+/** Summarizes a completed batch from real photo results without inventing counts. */
+export function buildBatchSummary(batch: readonly Photo[], elapsedMs: number): BatchSummary {
+  let saved = 0
+  let skipped = 0
+  let stopped = 0
+  let errors = 0
+  let warnings = 0
+  let inputBytes = 0
+  let outputBytes = 0
+  const grouped = new Map<string, BatchBreakdownItem>()
+
+  for (const photo of batch) {
+    if (photo.status === 'done') {
+      saved++
+      inputBytes += photo.size
+      if (photo.outputSize) outputBytes += photo.outputSize
+    } else if (photo.status === 'skipped') {
+      skipped++
+    } else if (photo.status === 'cancelled') {
+      stopped++
+    } else if (photo.status === 'error') {
+      errors++
+      const detail = photo.error || 'Conversion failed.'
+      const key = `error:${detail}`
+      const existing = grouped.get(key)
+      if (existing) existing.count++
+      else grouped.set(key, { kind: 'error', label: 'Failed', detail, count: 1 })
+    }
+
+    if (photo.status !== 'error' && photo.warning) {
+      warnings++
+      const label = warningStatusLabel(photo)
+      const detail = photo.warning
+      const key = `warning:${detail}`
+      const existing = grouped.get(key)
+      if (existing) existing.count++
+      else grouped.set(key, { kind: 'warning', label, detail, count: 1 })
+    }
+  }
+
+  const breakdown = [...grouped.values()].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'error' ? -1 : 1
+    return b.count - a.count
+  })
+
+  let outcome: BatchSummary['outcome'] = 'success'
+  let headline = saved > 0 ? 'Conversion complete' : 'Nothing new to convert'
+  if (errors > 0) {
+    outcome = 'errors'
+    headline = saved > 0 ? 'Conversion finished with errors' : 'Conversion failed'
+  } else if (stopped > 0) {
+    outcome = 'stopped'
+    headline = 'Conversion stopped'
+  } else if (warnings > 0) {
+    outcome = 'notes'
+    headline = 'Conversion complete with notes'
+  }
+
+  return {
+    total: batch.length,
+    saved,
+    skipped,
+    stopped,
+    errors,
+    warnings,
+    inputBytes,
+    outputBytes,
+    elapsedMs: Math.max(0, elapsedMs),
+    outcome,
+    headline,
+    breakdown,
+  }
 }
 
 /** Maps a photo's warning text or conversion status to a concise status column label. */

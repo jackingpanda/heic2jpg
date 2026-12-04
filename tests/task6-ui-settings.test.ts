@@ -3,6 +3,7 @@ import { defaults, type Photo, type QuickProgressState, type Settings } from '..
 import { resolveSettingsUpdate } from '../src/main/settings'
 import {
   applyRangeSelection,
+  buildBatchSummary,
   filterVisiblePhotos,
   warningStatusLabel,
 } from '../src/renderer/src/queue-helpers'
@@ -239,5 +240,66 @@ describe('QuickProgress helpers: frozen completed session and combined subtitle'
     const subtitle = buildQuickSubtitle(state, {})
     expect(subtitle).toContain('1 JPG copy saved without recompression')
     expect(subtitle).toContain('4 more in folder')
+  })
+})
+
+describe('buildBatchSummary', () => {
+  it('separates saved warnings (like HDR to SDR) from real failures and groups breakdown items', () => {
+    const summary = buildBatchSummary(
+      [
+        makePhoto({ id: '1', status: 'done', size: 2000, outputSize: 1200 }),
+        makePhoto({
+          id: '2',
+          status: 'done',
+          size: 3000,
+          outputSize: 1800,
+          warning: 'HDR HEIC converted to standard dynamic range (SDR) JPEG.',
+        }),
+        makePhoto({
+          id: '3',
+          status: 'done',
+          size: 2500,
+          outputSize: 1500,
+          warning: 'HDR HEIC converted to standard dynamic range (SDR) JPEG.',
+        }),
+        makePhoto({ id: '4', status: 'skipped', size: 1500 }),
+      ],
+      6400
+    )
+
+    expect(summary.total).toBe(4)
+    expect(summary.saved).toBe(3)
+    expect(summary.skipped).toBe(1)
+    expect(summary.warnings).toBe(2)
+    expect(summary.errors).toBe(0)
+    expect(summary.inputBytes).toBe(7500)
+    expect(summary.outputBytes).toBe(4500)
+    expect(summary.outcome).toBe('notes')
+    expect(summary.headline).toBe('Conversion complete with notes')
+    expect(summary.breakdown).toEqual([
+      {
+        kind: 'warning',
+        label: 'HDR to SDR',
+        detail: 'HDR HEIC converted to standard dynamic range (SDR) JPEG.',
+        count: 2,
+      },
+    ])
+  })
+
+  it('reports real errors before warnings and identifies stopped runs cleanly', () => {
+    const mixed = buildBatchSummary(
+      [
+        makePhoto({ id: '1', status: 'done', size: 1000, outputSize: 800, warning: 'HDR HEIC converted to standard dynamic range (SDR) JPEG.' }),
+        makePhoto({ id: '2', status: 'error', size: 1000, error: 'Could not read HEIC photo.' }),
+      ],
+      3000
+    )
+    expect(mixed.outcome).toBe('errors')
+    expect(mixed.headline).toBe('Conversion finished with errors')
+    expect(mixed.breakdown.map(item => item.kind)).toEqual(['error', 'warning'])
+
+    const stopped = buildBatchSummary([makePhoto({ id: '3', status: 'cancelled' })], 1200)
+    expect(stopped.outcome).toBe('stopped')
+    expect(stopped.stopped).toBe(1)
   })
 })
