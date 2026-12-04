@@ -5,6 +5,7 @@ import {
   applyRangeSelection,
   buildBatchSummary,
   filterVisiblePhotos,
+  formatFailedFilesText,
   warningStatusLabel,
 } from '../src/renderer/src/queue-helpers'
 import {
@@ -290,16 +291,21 @@ describe('buildBatchSummary', () => {
     const mixed = buildBatchSummary(
       [
         makePhoto({ id: '1', status: 'done', size: 1000, outputSize: 800, warning: 'HDR HEIC converted to standard dynamic range (SDR) JPEG.' }),
-        makePhoto({ id: '2', status: 'error', size: 1000, error: 'Could not read HEIC photo.' }),
+        makePhoto({ id: '2', status: 'error', name: 'bad.heic', path: 'D:\\Photos\\bad.heic', size: 1000, error: 'Could not read HEIC photo.' }),
       ],
       3000
     )
     expect(mixed.outcome).toBe('errors')
     expect(mixed.headline).toBe('Conversion finished with errors')
     expect(mixed.breakdown.map(item => item.kind)).toEqual(['error', 'warning'])
+    expect(mixed.failedFiles).toEqual([
+      { id: '2', name: 'bad.heic', path: 'D:\\Photos\\bad.heic', error: 'Could not read HEIC photo.' },
+    ])
+    expect(formatFailedFilesText(mixed.failedFiles)).toBe('bad.heic | Could not read HEIC photo. | D:\\Photos\\bad.heic')
 
     const stopped = buildBatchSummary([makePhoto({ id: '3', status: 'cancelled' })], 1200)
     expect(stopped.outcome).toBe('stopped')
     expect(stopped.stopped).toBe(1)
+    expect(stopped.failedFiles).toEqual([])
   })
 })

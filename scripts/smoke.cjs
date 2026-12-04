@@ -129,6 +129,10 @@ async function main() {
   const mixedState = await evaluate('window.desktop.snapshot()');
   assert.equal(mixedState.photos.filter(p => p.status === 'done').length, 2);
   assert.equal(mixedState.photos.filter(p => p.status === 'error').length, 1);
+  await until(() => evaluate('Boolean(document.querySelector(".summary-dialog")?.open)'), 'mixed summary popup');
+  const summaryText = await evaluate('document.querySelector(".summary-dialog")?.textContent || ""');
+  assert.ok(summaryText.includes('damaged.heic'), 'Summary dialog should list damaged.heic under Failed files');
+  assert.ok(summaryText.includes('Copy failed list') && summaryText.includes('Save report'), 'Summary dialog should expose Copy failed list and Save report');
   await screenshot('08-errors');
   const failedId = mixedState.photos.find(p => p.status === 'error').id;
   await evaluate(`window.desktop.retry([${JSON.stringify(failedId)}])`);

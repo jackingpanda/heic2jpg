@@ -16,6 +16,13 @@ export interface BatchBreakdownItem {
   count: number
 }
 
+export interface BatchFailedFile {
+  id: string
+  name: string
+  path: string
+  error: string
+}
+
 export interface BatchSummary {
   total: number
   saved: number
@@ -29,6 +36,12 @@ export interface BatchSummary {
   outcome: 'success' | 'notes' | 'stopped' | 'errors'
   headline: string
   breakdown: BatchBreakdownItem[]
+  failedFiles: BatchFailedFile[]
+}
+
+/** Formats failed files and their errors as plain lines for clipboard copying. */
+export function formatFailedFilesText(failedFiles: readonly BatchFailedFile[]): string {
+  return failedFiles.map(file => `${file.name} | ${file.error} | ${file.path}`).join('\n')
 }
 
 /** Summarizes a completed batch from real photo results without inventing counts. */
@@ -41,6 +54,7 @@ export function buildBatchSummary(batch: readonly Photo[], elapsedMs: number): B
   let inputBytes = 0
   let outputBytes = 0
   const grouped = new Map<string, BatchBreakdownItem>()
+  const failedFiles: BatchFailedFile[] = []
 
   for (const photo of batch) {
     if (photo.status === 'done') {
@@ -54,6 +68,7 @@ export function buildBatchSummary(batch: readonly Photo[], elapsedMs: number): B
     } else if (photo.status === 'error') {
       errors++
       const detail = photo.error || 'Conversion failed.'
+      failedFiles.push({ id: photo.id, name: photo.name, path: photo.path, error: detail })
       const key = `error:${detail}`
       const existing = grouped.get(key)
       if (existing) existing.count++
@@ -102,6 +117,7 @@ export function buildBatchSummary(batch: readonly Photo[], elapsedMs: number): B
     outcome,
     headline,
     breakdown,
+    failedFiles,
   }
 }
 
