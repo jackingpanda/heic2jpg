@@ -1,6 +1,6 @@
 {
   "name": "heic2jpg",
-  "version": "1.2.4",
+  "version": "1.3.0",
   "description": "Convert HEIC photos directly from Windows Explorer with local processing and compact progress.",
   "author": {
     "name": "KULAM",

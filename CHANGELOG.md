@@ -2,6 +2,39 @@
 
 User-facing changes follow semantic versioning. This file is generated from `releases/history.json`; edit that source and run `npm run release:notes`.
 
+## [1.3.0] - 2026-12-04
+
+Support >100 selected files from Explorer, direct primary HEIF decoding with Display P3 color handling, persistent metadata sessions, and batch reliability fixes.
+
+### Added
+
+- COM LocalServer32 DropTarget helper (HEIC2JPG-Shell.exe) and --convert-list batch handling so right-clicking Convert to JPG on more than 100 selected HEIC/HEIF files processes the full selection.
+- Windows Explorer folder and folder-background verbs (Convert all HEIC in this folder), enabled by default on fresh installs while preserving existing user opt-out on upgrades.
+- Display P3 ICC color profile attachment for nclx Display P3 HEIC photos without an embedded ICC profile, plus explicit HDR transfer warnings.
+- Dedicated Skipped filter tab and metadata/HDR warning labels in the main conversion queue.
+
+### Changed
+
+- Decode primary HEIF image items directly via libheif-js with compatible-brand detection instead of reading index 0 blindly.
+- Reuse a persistent ExifTool stay-open session across photos with synchronized error handling and automatic stale EXIF thumbnail removal when pixels are rotated.
+- Recycle conversion workers periodically with explicit shutdown and throttled IPC queue updates during large batches.
+- Improve Shift-Click range selection, idle settings unlocking, batch elapsed timers, and compact QuickProgress completion stability.
+
+### Fixed
+
+- Prevent Explorer quick-convert session races, bare or relative CLI path drops, and premature auto-quit during folder queueing or cancellation.
+- Fall back to exclusive copyFile when overwrite rename encounters persistent locks (EBUSY/EPERM) on synced folders.
+- Remove system-wide Windows 11 classic context menu registry overrides and validate all 7 Explorer verbs cleanly.
+
+### Security
+
+- Keep all Explorer verbs and COM DropTarget registration scoped to HKCU using an out-of-process LocalServer32 executable instead of DLL injection.
+- Restrict --convert-list inputs to regular files up to 20 MB and only delete generated temporary batch files matching the helper pattern inside the system temp directory.
+
+### Important notes
+
+- Windows builds remain unsigned.
+
 ## [1.2.4] - 2026-10-27
 
 Keep the Windows taskbar associated with the correct HEIC2JPG icon.
@@ -156,6 +189,7 @@ Initial Windows desktop release.
 - Metadata and timestamp preservation, configurable outputs, dark/light themes, and keyboard controls.
 - Opt-in Explorer integration, tray notifications, and Windows installer/uninstaller.
 
+[1.3.0]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.3.0
 [1.2.4]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.4
 [1.2.3]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.3
 [1.2.2]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.2
