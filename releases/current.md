@@ -1,6 +1,6 @@
-# HEIC2JPG 1.3.0
+# HEIC2JPG 1.2.5
 
-Support >100 selected files from Explorer, direct primary HEIF decoding with Display P3 color handling, persistent metadata sessions, and batch reliability fixes.
+Fix >100-file Explorer selection via COM DropTarget, primary HEIF & Display P3 decoding, persistent ExifTool metadata handling, UI contrast/layout clarity, and batch reliability.
 
 ### Added
 
@@ -14,6 +14,7 @@ Support >100 selected files from Explorer, direct primary HEIF decoding with Dis
 - Decode primary HEIF image items directly via libheif-js with compatible-brand detection instead of reading index 0 blindly.
 - Reuse a persistent ExifTool stay-open session across photos with synchronized error handling and automatic stale EXIF thumbnail removal when pixels are rotated.
 - Recycle conversion workers periodically with explicit shutdown and throttled IPC queue updates during large batches.
+- Streamline the desktop header, dropzone, and QuickProgress layout to give more vertical space to the photo queue and meet WCAG AA contrast across dark and light themes.
 - Improve Shift-Click range selection, idle settings unlocking, batch elapsed timers, and compact QuickProgress completion stability.
 
 ### Fixed

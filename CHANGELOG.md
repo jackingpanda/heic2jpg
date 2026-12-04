@@ -2,9 +2,9 @@
 
 User-facing changes follow semantic versioning. This file is generated from `releases/history.json`; edit that source and run `npm run release:notes`.
 
-## [1.3.0] - 2026-12-04
+## [1.2.5] - 2026-12-04
 
-Support >100 selected files from Explorer, direct primary HEIF decoding with Display P3 color handling, persistent metadata sessions, and batch reliability fixes.
+Fix >100-file Explorer selection via COM DropTarget, primary HEIF & Display P3 decoding, persistent ExifTool metadata handling, UI contrast/layout clarity, and batch reliability.
 
 ### Added
 
@@ -18,6 +18,7 @@ Support >100 selected files from Explorer, direct primary HEIF decoding with Dis
 - Decode primary HEIF image items directly via libheif-js with compatible-brand detection instead of reading index 0 blindly.
 - Reuse a persistent ExifTool stay-open session across photos with synchronized error handling and automatic stale EXIF thumbnail removal when pixels are rotated.
 - Recycle conversion workers periodically with explicit shutdown and throttled IPC queue updates during large batches.
+- Streamline the desktop header, dropzone, and QuickProgress layout to give more vertical space to the photo queue and meet WCAG AA contrast across dark and light themes.
 - Improve Shift-Click range selection, idle settings unlocking, batch elapsed timers, and compact QuickProgress completion stability.
 
 ### Fixed
@@ -189,7 +190,7 @@ Initial Windows desktop release.
 - Metadata and timestamp preservation, configurable outputs, dark/light themes, and keyboard controls.
 - Opt-in Explorer integration, tray notifications, and Windows installer/uninstaller.
 
-[1.3.0]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.3.0
+[1.2.5]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.5
 [1.2.4]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.4
 [1.2.3]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.3
 [1.2.2]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.2
