@@ -1,32 +1,16 @@
-# HEIC2JPG 1.2.5
+# HEIC2JPG 1.2.6
 
-Fix >100-file Explorer selection via COM DropTarget, primary HEIF & Display P3 decoding, persistent ExifTool metadata handling, UI contrast/layout clarity, and batch reliability.
+Add an informative batch completion summary dialog with failed-file listing and separate amber warning styling from errors.
 
 ### Added
 
-- COM LocalServer32 DropTarget helper (HEIC2JPG-Shell.exe) and --convert-list batch handling so right-clicking Convert to JPG on more than 100 selected HEIC/HEIF files processes the full selection.
-- Windows Explorer folder and folder-background verbs (Convert all HEIC in this folder), enabled by default on fresh installs while preserving existing user opt-out on upgrades.
-- Display P3 ICC color profile attachment for nclx Display P3 HEIC photos without an embedded ICC profile, plus explicit HDR transfer warnings.
-- Dedicated Skipped filter tab and metadata/HDR warning labels in the main conversion queue.
+- Batch completion summary dialog showing saved, skipped, note, and failed counts, input-to-output JPEG size totals, grouped notes, and Open folder output / Close actions.
+- Dedicated Failed files list inside the summary dialog with Copy failed list, Save report, Review in Issues tab, and expandable view when more than 5 files fail.
 
 ### Changed
 
-- Decode primary HEIF image items directly via libheif-js with compatible-brand detection instead of reading index 0 blindly.
-- Reuse a persistent ExifTool stay-open session across photos with synchronized error handling and automatic stale EXIF thumbnail removal when pixels are rotated.
-- Recycle conversion workers periodically with explicit shutdown and throttled IPC queue updates during large batches.
-- Streamline the desktop header, dropzone, and QuickProgress layout to give more vertical space to the photo queue and meet WCAG AA contrast across dark and light themes.
-- Improve Shift-Click range selection, idle settings unlocking, batch elapsed timers, and compact QuickProgress completion stability.
-
-### Fixed
-
-- Prevent Explorer quick-convert session races, bare or relative CLI path drops, and premature auto-quit during folder queueing or cancellation.
-- Fall back to exclusive copyFile when overwrite rename encounters persistent locks (EBUSY/EPERM) on synced folders.
-- Remove system-wide Windows 11 classic context menu registry overrides and validate all 7 Explorer verbs cleanly.
-
-### Security
-
-- Keep all Explorer verbs and COM DropTarget registration scoped to HKCU using an out-of-process LocalServer32 executable instead of DLL injection.
-- Restrict --convert-list inputs to regular files up to 20 MB and only delete generated temporary batch files matching the helper pattern inside the system temp directory.
+- Style informational warnings (such as HDR to SDR, Check metadata, Copied unchanged, and Original kept) in amber instead of red error styling.
+- Only display the footer Retry errors button when real failed photos exist, and label warning-only runs as notes.
 
 ### Important notes
 

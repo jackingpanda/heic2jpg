@@ -36,15 +36,12 @@ The compact window shows the current file and stage, completed-file progress, el
 
 **Your originals stay in place.** Explorer conversions always retain source files. Multi-file selections (including selections of more than 100 HEIC/HEIF photos via the COM DropTarget shell helper) and folder/background right-clicks run together cleanly in one batch.
 
-## What is new in 1.2.5
+## What is new in 1.2.6
 
-- **Explorer batches over 100 files:** Adds an out-of-process COM `LocalServer32` `DropTarget` helper (`HEIC2JPG-Shell.exe`) and `--convert-list` batch loading so large Explorer selections process together instead of being truncated at 100 items.
-- **Direct primary HEIF & Display P3 accuracy:** Decodes the primary image item directly with `libheif-js`, attaches a Display P3 ICC profile when `nclx` Display P3 lacks an embedded profile, and warns on HDR-to-SDR tone mapping.
-- **Faster persistent metadata & worker lifecycle:** Reuses a persistent ExifTool `-stay_open` session, strips stale unrotated EXIF thumbnails after rotation, and recycles conversion workers cleanly across large batches.
-- **Folder right-click & non-invasive integration:** Registers Explorer folder and folder-background verbs by default on fresh installs while preserving existing user opt-outs and leaving Windows 11 classic-menu preferences untouched.
-- **Queue usability & WCAG AA contrast:** Adds the `Skipped` filter tab, streamlines the header and compact progress layout to fit more queue rows, and meets WCAG AA text contrast across dark and light themes.
+- **Batch completion summary & failed-file details:** Shows a summary dialog after each run with Saved/Skipped/Notes/Failed counts, total size comparison, **Open folder output**, **Copy failed list**, and **Save report** actions.
+- **Clear warning vs error styling:** Displays informational notes (such as `HDR to SDR` and `Check metadata`) in amber while reserving red strictly for failed files.
 
-See the full release history in [CHANGELOG.md](CHANGELOG.md).
+See the full release history (including 1.2.5 Explorer >100 selection via COM `DropTarget`, primary HEIF/Display P3 handling, and persistent ExifTool) in [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 

@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.2.6", "date": "2026-12-04", "summary": "Add an informative batch completion summary dialog with failed-file listing and separate amber warning styling from errors.",
+    "added": [
+      "Batch completion summary dialog showing saved, skipped, note, and failed counts, input-to-output JPEG size totals, grouped notes, and Open folder output / Close actions.",
+      "Dedicated Failed files list inside the summary dialog with Copy failed list, Save report, Review in Issues tab, and expandable view when more than 5 files fail."
+    ],
+    "changed": [
+      "Style informational warnings (such as HDR to SDR, Check metadata, Copied unchanged, and Original kept) in amber instead of red error styling.",
+      "Only display the footer Retry errors button when real failed photos exist, and label warning-only runs as notes."
+    ],
+    "fixed": [],
+    "security": [],
+    "notes": ["Windows builds remain unsigned."]
+  },
+  {
     "version": "1.2.5", "date": "2026-12-04", "summary": "Fix >100-file Explorer selection via COM DropTarget, primary HEIF & Display P3 decoding, persistent ExifTool metadata handling, UI contrast/layout clarity, and batch reliability.",
     "added": [
       "COM LocalServer32 DropTarget helper (HEIC2JPG-Shell.exe) and --convert-list batch handling so right-clicking Convert to JPG on more than 100 selected HEIC/HEIF files processes the full selection.",

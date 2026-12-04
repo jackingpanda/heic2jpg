@@ -2,6 +2,24 @@
 
 User-facing changes follow semantic versioning. This file is generated from `releases/history.json`; edit that source and run `npm run release:notes`.
 
+## [1.2.6] - 2026-12-04
+
+Add an informative batch completion summary dialog with failed-file listing and separate amber warning styling from errors.
+
+### Added
+
+- Batch completion summary dialog showing saved, skipped, note, and failed counts, input-to-output JPEG size totals, grouped notes, and Open folder output / Close actions.
+- Dedicated Failed files list inside the summary dialog with Copy failed list, Save report, Review in Issues tab, and expandable view when more than 5 files fail.
+
+### Changed
+
+- Style informational warnings (such as HDR to SDR, Check metadata, Copied unchanged, and Original kept) in amber instead of red error styling.
+- Only display the footer Retry errors button when real failed photos exist, and label warning-only runs as notes.
+
+### Important notes
+
+- Windows builds remain unsigned.
+
 ## [1.2.5] - 2026-12-04
 
 Fix >100-file Explorer selection via COM DropTarget, primary HEIF & Display P3 decoding, persistent ExifTool metadata handling, UI contrast/layout clarity, and batch reliability.
@@ -190,6 +208,7 @@ Initial Windows desktop release.
 - Metadata and timestamp preservation, configurable outputs, dark/light themes, and keyboard controls.
 - Opt-in Explorer integration, tray notifications, and Windows installer/uninstaller.
 
+[1.2.6]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.6
 [1.2.5]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.5
 [1.2.4]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.4
 [1.2.3]: https://github.com/jackingpanda/heic2jpg/releases/tag/v1.2.3
